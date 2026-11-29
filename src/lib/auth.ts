@@ -19,6 +19,9 @@ import {
   studentRole,
 } from "./permissions";
 
+const isPerformanceTesting =
+  process.env.PERFORMANCE_TESTING === "true";
+
 function requireEnv(name: string): string {
   const value = process.env[name];
 
@@ -86,22 +89,39 @@ export const auth = betterAuth({
     },
   },
 
+  // rateLimit: {
+  //   enabled: false,
+  //   storage: "database",
+
+  //   customRules: {
+  //     "/email-otp/send-verification-otp": {
+  //       window: AUTH_CONFIG.otp.rateLimitWindow,
+  //       max: AUTH_CONFIG.otp.maxSendAttempts,
+  //     },
+
+  //     "/email-otp/verify-email": {
+  //       window: AUTH_CONFIG.otp.rateLimitWindow,
+  //       max: AUTH_CONFIG.otp.maxVerifyAttempts,
+  //     },
+  //   },
+  // },
+
   rateLimit: {
-    enabled: true,
-    storage: "database",
+  enabled: !isPerformanceTesting,
+  storage: "database",
 
-    customRules: {
-      "/email-otp/send-verification-otp": {
-        window: AUTH_CONFIG.otp.rateLimitWindow,
-        max: AUTH_CONFIG.otp.maxSendAttempts,
-      },
+  customRules: {
+    "/email-otp/send-verification-otp": {
+      window: AUTH_CONFIG.otp.rateLimitWindow,
+      max: AUTH_CONFIG.otp.maxSendAttempts,
+    },
 
-      "/email-otp/verify-email": {
-        window: AUTH_CONFIG.otp.rateLimitWindow,
-        max: AUTH_CONFIG.otp.maxVerifyAttempts,
-      },
+    "/email-otp/verify-email": {
+      window: AUTH_CONFIG.otp.rateLimitWindow,
+      max: AUTH_CONFIG.otp.maxVerifyAttempts,
     },
   },
+},
 
   emailAndPassword: {
     enabled: true,

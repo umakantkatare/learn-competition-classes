@@ -15,7 +15,6 @@
 
 // export type Database = typeof db;
 
-
 import { Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 
@@ -32,6 +31,16 @@ function createDatabase() {
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });
+
+  if (process.env.NODE_ENV === "development") {
+    setInterval(() => {
+      console.log("[DB POOL STATS]", {
+        total: pool.totalCount,
+        idle: pool.idleCount,
+        waiting: pool.waitingCount,
+      });
+    }, 5000);
+  }
 
   const db = drizzle({
     client: pool,
@@ -69,8 +78,6 @@ export const pool = new Proxy({} as Pool, {
 
     const value = Reflect.get(databasePool, property, databasePool);
 
-    return typeof value === "function"
-      ? value.bind(databasePool)
-      : value;
+    return typeof value === "function" ? value.bind(databasePool) : value;
   },
 });

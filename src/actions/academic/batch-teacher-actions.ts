@@ -1,14 +1,10 @@
-
 "use server";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { ROLES } from "@/lib/permissions";
-import {
-  requireAuth,
-  requireAdminOrManager,
-} from "@/lib/authorize";
+import { requireAuth, requireAdminOrManager } from "@/lib/authorize";
 
 import { BatchTeacherService } from "@/server/services/academic/batch-teacher-service";
 import { TeacherService } from "@/server/services/academic/teacher-service";
@@ -19,16 +15,16 @@ import {
   removeBatchTeacherSchema,
 } from "@/validations/academic/batch-teacher-validations";
 
-// ---------------------------------------------
-// Instances
-// ---------------------------------------------
+// --------------------------------------------------
+// Services
+// --------------------------------------------------
 
 const batchTeacherService = new BatchTeacherService();
 const teacherService = new TeacherService();
 
-// ---------------------------------------------
+// --------------------------------------------------
 // Types
-// ---------------------------------------------
+// --------------------------------------------------
 
 type ActionResult<T = unknown> = {
   success: boolean;
@@ -41,9 +37,28 @@ type ActionResult<T = unknown> = {
   }[];
 };
 
-// ---------------------------------------------
-// Helpers
-// ---------------------------------------------
+type AdminAuthorization =
+  | {
+      authorized: true;
+    }
+  | {
+      authorized: false;
+      result: ActionResult;
+    };
+
+// --------------------------------------------------
+// Validation
+// --------------------------------------------------
+
+const idSchema = z.string().trim().min(1, "ID is required.");
+
+const bulkAssignmentSchema = z.object({
+  batchId: idSchema,
+  teacherIds: assignBatchTeachersSchema.shape.teacherIds
+    .unwrap()
+    .min(1, "At least one teacher must be selected.")
+    .max(100, "You cannot assign more than 100 teachers at once."),
+});
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof z.ZodError) {
@@ -57,7 +72,7 @@ function getErrorMessage(error: unknown): string {
   return "An unexpected error occurred.";
 }
 
-function getValidationError(error: z.ZodError) {
+function getValidationError(error: z.ZodError): ActionResult {
   return {
     success: false,
     error: error.issues[0]?.message ?? "Invalid input.",
@@ -68,39 +83,58 @@ function getValidationError(error: z.ZodError) {
   };
 }
 
-// ---------------------------------------------
+function validateId(id: string) {
+  return idSchema.safeParse(id);
+}
+
+// --------------------------------------------------
+// Authorization
+// --------------------------------------------------
+
+async function authorizeAssignmentAction(): Promise<AdminAuthorization> {
+  const authorization = await requireAdminOrManager();
+
+  if (!authorization.authorized) {
+    return {
+      authorized: false,
+      result: {
+        success: false,
+        error: authorization.message,
+      },
+    };
+  }
+
+  return { authorized: true };
+}
+
+// --------------------------------------------------
 // Cache Revalidation
-// ---------------------------------------------
+// --------------------------------------------------
 
 function revalidateBatch(batchId: string) {
   revalidatePath("/admin/batches");
   revalidatePath(`/admin/batches/${batchId}`);
+
+  revalidatePath("/manager/batches");
+  revalidatePath(`/manager/batches/${batchId}`);
+
   revalidatePath("/teacher/batches");
   revalidatePath("/teacher/dashboard");
 }
 
-// ---------------------------------------------
-// Bulk Assignment Validation
-// ---------------------------------------------
-
-const bulkAssignmentSchema = z.object({
-  batchId: z.string().trim().min(1, "Batch ID is required."),
-
-  teacherIds: assignBatchTeachersSchema.shape.teacherIds
-    .unwrap()
-    .min(1, "At least one teacher must be selected.")
-    .max(100, "You cannot assign more than 100 teachers at once."),
-});
-
-// ---------------------------------------------
+// --------------------------------------------------
 // 1. Assign One Teacher To Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function assignTeacherToBatchAction(
   formData: z.input<typeof assignBatchTeacherSchema>,
 ): Promise<ActionResult> {
   try {
-    await requireAdminOrManager();
+    const authorization = await authorizeAssignmentAction();
+
+    if (!authorization.authorized) {
+      return authorization.result;
+    }
 
     const parsed = assignBatchTeacherSchema.safeParse(formData);
 
@@ -130,16 +164,20 @@ export async function assignTeacherToBatchAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 2. Assign Multiple Teachers To Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function assignMultipleTeachersAction(
   batchId: string,
   teacherIds: string[],
 ): Promise<ActionResult> {
   try {
-    await requireAdminOrManager();
+    const authorization = await authorizeAssignmentAction();
+
+    if (!authorization.authorized) {
+      return authorization.result;
+    }
 
     const parsed = bulkAssignmentSchema.safeParse({
       batchId,
@@ -150,11 +188,13 @@ export async function assignMultipleTeachersAction(
       return getValidationError(parsed.error);
     }
 
-    const assignments =
-      await batchTeacherService.assignMultipleTeachers(
-        parsed.data.batchId,
-        parsed.data.teacherIds,
-      );
+    // Remove duplicate IDs before calling the service.
+    const uniqueTeacherIds = [...new Set(parsed.data.teacherIds)];
+
+    const assignments = await batchTeacherService.assignMultipleTeachers(
+      parsed.data.batchId,
+      uniqueTeacherIds,
+    );
 
     revalidateBatch(parsed.data.batchId);
 
@@ -173,15 +213,19 @@ export async function assignMultipleTeachersAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 3. Remove Teacher From Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function removeTeacherFromBatchAction(
   formData: z.input<typeof removeBatchTeacherSchema>,
 ): Promise<ActionResult> {
   try {
-    await requireAdminOrManager();
+    const authorization = await authorizeAssignmentAction();
+
+    if (!authorization.authorized) {
+      return authorization.result;
+    }
 
     const parsed = removeBatchTeacherSchema.safeParse(formData);
 
@@ -189,11 +233,10 @@ export async function removeTeacherFromBatchAction(
       return getValidationError(parsed.error);
     }
 
-    const deletedAssignment =
-      await batchTeacherService.removeTeacherFromBatch(
-        parsed.data.batchId,
-        parsed.data.teacherId,
-      );
+    const deletedAssignment = await batchTeacherService.removeTeacherFromBatch(
+      parsed.data.batchId,
+      parsed.data.teacherId,
+    );
 
     revalidateBatch(parsed.data.batchId);
 
@@ -212,25 +255,28 @@ export async function removeTeacherFromBatchAction(
   }
 }
 
-// ---------------------------------------------
-// 4. Get Teachers Assigned To Batch (Admin)
-// ---------------------------------------------
+// --------------------------------------------------
+// 4. Get Teachers Assigned To Batch (Admin / Manager)
+// --------------------------------------------------
 
 export async function getTeachersForBatchAction(
   batchId: string,
 ): Promise<ActionResult> {
   try {
-    await requireAdminOrManager();
+    const authorization = await authorizeAssignmentAction();
 
-    if (!batchId?.trim()) {
-      return {
-        success: false,
-        error: "Batch ID is required.",
-      };
+    if (!authorization.authorized) {
+      return authorization.result;
+    }
+
+    const parsedId = validateId(batchId);
+
+    if (!parsedId.success) {
+      return getValidationError(parsedId.error);
     }
 
     const teachers = await batchTeacherService.getTeachersForBatch(
-      batchId.trim(),
+      parsedId.data,
     );
 
     return {
@@ -247,9 +293,9 @@ export async function getTeachersForBatchAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 5. Get Batches For Authenticated Teacher
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function getBatchesForTeacherAction(): Promise<ActionResult> {
   try {
@@ -262,7 +308,6 @@ export async function getBatchesForTeacherAction(): Promise<ActionResult> {
       };
     }
 
-    // Get authenticated teacher profile.
     const profile = await teacherService.getProfileByUserId(user.id);
 
     if (!profile) {
@@ -272,10 +317,7 @@ export async function getBatchesForTeacherAction(): Promise<ActionResult> {
       };
     }
 
-    // Fetch batches assigned to this teacher profile.
-    const batches = await batchTeacherService.getBatchesForTeacher(
-      profile.id,
-    );
+    const batches = await batchTeacherService.getBatchesForTeacher(profile.id);
 
     return {
       success: true,

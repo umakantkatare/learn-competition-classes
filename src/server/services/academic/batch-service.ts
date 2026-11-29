@@ -1,4 +1,3 @@
-
 import { db } from "@/db";
 
 import {
@@ -45,10 +44,7 @@ export class BatchService {
   // --------------------------------------------------
 
   private getIndiaDateKey(value: Date | string): string {
-    if (
-      typeof value === "string" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ) {
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
       return value;
     }
 
@@ -68,16 +64,14 @@ export class BatchService {
 
   /**
    * Create-only validation.
-   * Existing batches are allowed to have past start dates.
+   * Existing batches may have past start dates.
    */
   private validateStartDate(startDate: Date | string): void {
     const today = this.getIndiaDateKey(new Date());
     const selectedDate = this.getIndiaDateKey(startDate);
 
     if (selectedDate < today) {
-      throw new Error(
-        "Batch start date cannot be earlier than today's date.",
-      );
+      throw new Error("Batch start date cannot be earlier than today's date.");
     }
   }
 
@@ -86,13 +80,13 @@ export class BatchService {
   // --------------------------------------------------
 
   private async validateTeachers(teacherIds: string[]): Promise<void> {
-    if (teacherIds.length === 0) return;
+    const uniqueTeacherIds = [...new Set(teacherIds)];
 
-    const teacherProfiles = await Promise.all(
-      teacherIds.map((id) => this.teacherRepo.findById(id)),
-    );
+    if (uniqueTeacherIds.length === 0) return;
 
-    if (teacherProfiles.some((teacher) => !teacher)) {
+    const teachers = await this.teacherRepo.findManyByIds(uniqueTeacherIds);
+
+    if (teachers.length !== uniqueTeacherIds.length) {
       throw new Error("One or more teacher profiles were not found.");
     }
   }
@@ -125,7 +119,7 @@ export class BatchService {
   }
 
   private validateSchedule(
-    expiryDate: Date | null,
+    expiryDate: Date | string | null,
     validityMonths: number | null,
   ): void {
     const hasExpiryDate = expiryDate !== null;
@@ -168,7 +162,6 @@ export class BatchService {
     validityMonths: number,
   ): string {
     const dateKey = this.getIndiaDateKey(startDate);
-
     const [year, month, day] = dateKey.split("-").map(Number);
 
     const targetMonth = month - 1 + validityMonths;
@@ -207,9 +200,7 @@ export class BatchService {
         : null;
 
     if (!expiryDateKey) {
-      throw new Error(
-        "Batch expiry date or validity months are required.",
-      );
+      throw new Error("Batch expiry date or validity months are required.");
     }
 
     if (today >= expiryDateKey) {
@@ -227,31 +218,73 @@ export class BatchService {
   // Enrichment
   // --------------------------------------------------
 
+  /**
+   * Fetch teacher details in one repository query.
+   * Avoids fetching each teacher individually.
+   */
   private async enrichBatch(batch: Batch) {
-    const assignments = await this.batchTeacherRepo.findByBatchId(batch.id);
-
-    const teachers = await Promise.all(
-      assignments.map(async (assignment) => {
-        const teacher = await this.teacherRepo.findByIdWithUser(
-          assignment.teacherId,
-        );
-
-        return {
-          batchId: assignment.batchId,
-          teacherId: assignment.teacherId,
-          teacher: teacher ?? null,
-        };
-      }),
+    const assignments = await this.batchTeacherRepo.findTeachersByBatchId(
+      batch.id,
     );
 
     return {
       ...batch,
-      teachers,
+      teachers: assignments.map((assignment) => ({
+        batchId: assignment.batchId,
+        teacherId: assignment.teacherId,
+        teacher: assignment.teacher
+          ? {
+              ...assignment.teacher,
+              user: assignment.user,
+            }
+          : null,
+      })),
     };
   }
 
+  /**
+   * Fetch all teacher assignments for all batches in one query.
+   * Avoids N+1 queries when returning multiple batches.
+   */
   private async enrichBatches(batches: Batch[]) {
-    return Promise.all(batches.map((batch) => this.enrichBatch(batch)));
+    if (batches.length === 0) return [];
+
+    const batchIds = batches.map((batch) => batch.id);
+
+    const assignments =
+      await this.batchTeacherRepo.findTeachersByBatchIds(batchIds);
+
+    const teachersByBatch = new Map<
+      string,
+      Array<{
+        batchId: string;
+        teacherId: string;
+        teacher: (typeof assignments)[number]["teacher"] | null;
+      }>
+    >();
+
+    for (const assignment of assignments) {
+      const teacherAssignment = {
+        batchId: assignment.batchId,
+        teacherId: assignment.teacherId,
+        teacher: assignment.teacher
+          ? {
+              ...assignment.teacher,
+              user: assignment.user,
+            }
+          : null,
+      };
+
+      const current = teachersByBatch.get(assignment.batchId) ?? [];
+
+      current.push(teacherAssignment);
+      teachersByBatch.set(assignment.batchId, current);
+    }
+
+    return batches.map((batch) => ({
+      ...batch,
+      teachers: teachersByBatch.get(batch.id) ?? [],
+    }));
   }
 
   // --------------------------------------------------
@@ -274,39 +307,33 @@ export class BatchService {
       throw new Error("Cannot create a batch for an inactive examination.");
     }
 
-    // Validate start date only during creation
     this.validateStartDate(batchData.startDate);
 
-    // Validate unique slug
-    const existingBatch = await this.batchRepo.findBySlug(batchData.slug);
-
-    if (existingBatch) {
-      throw new Error("A batch with this slug already exists.");
-    }
-
-    // Validate pricing
+    // Validate pricing and schedule
     this.validatePricing(
       batchData.isFree,
       Number(batchData.originalPrice),
       Number(batchData.discountPrice),
     );
 
-    // Validate schedule
     this.validateSchedule(
       batchData.expiryDate ?? null,
       batchData.validityMonths ?? null,
     );
 
-    // Validate expiry date
-    this.validateExpiryDate(
-      batchData.startDate,
-      batchData.expiryDate ?? null,
-    );
+    this.validateExpiryDate(batchData.startDate, batchData.expiryDate ?? null);
 
-    // Validate teacher profiles
-    await this.validateTeachers(teacherIds);
+    // Independent validations
+    const [existingBatch] = await Promise.all([
+      this.batchRepo.findBySlug(batchData.slug),
+      this.validateTeachers(teacherIds),
+    ]);
 
-    // Create batch and teacher assignments atomically
+    if (existingBatch) {
+      throw new Error("A batch with this slug already exists.");
+    }
+
+    // Create batch and assignments atomically
     const newBatch = await db.transaction(async (tx) => {
       const createdBatch = await this.batchRepo.create(
         {
@@ -321,10 +348,9 @@ export class BatchService {
         tx,
       );
 
-      // Assign teachers
       if (teacherIds.length > 0) {
         await this.batchTeacherRepo.createMany(
-          teacherIds.map((teacherId) => ({
+          [...new Set(teacherIds)].map((teacherId) => ({
             batchId: createdBatch.id,
             teacherId,
           })),
@@ -335,7 +361,6 @@ export class BatchService {
       return createdBatch;
     });
 
-    // Return enriched batch details
     return this.getBatchById(newBatch.id);
   }
 
@@ -392,8 +417,7 @@ export class BatchService {
       throw new Error("Examination not found.");
     }
 
-    const batches =
-      await this.batchRepo.findByExaminationId(examinationId);
+    const batches = await this.batchRepo.findByExaminationId(examinationId);
 
     return this.enrichBatches(batches);
   }
@@ -411,13 +435,14 @@ export class BatchService {
 
     const { teacherIds, ...batchData } = data;
 
-    // Validate examination when it changes
-    if (
-      batchData.examinationId &&
-      batchData.examinationId !== currentBatch.examinationId
-    ) {
+    // Validate examination only when it changes
+    const examinationChanged =
+      batchData.examinationId !== undefined &&
+      batchData.examinationId !== currentBatch.examinationId;
+
+    if (examinationChanged) {
       const examination = await this.examinationRepo.findById(
-        batchData.examinationId,
+        batchData.examinationId!,
       );
 
       if (!examination) {
@@ -429,8 +454,8 @@ export class BatchService {
       }
     }
 
-    // Validate unique slug when it changes
-    if (batchData.slug && batchData.slug !== currentBatch.slug) {
+    // Validate slug only when it changes
+    if (batchData.slug !== undefined && batchData.slug !== currentBatch.slug) {
       const existingBatch = await this.batchRepo.findBySlug(batchData.slug);
 
       if (existingBatch && existingBatch.id !== id) {
@@ -449,30 +474,21 @@ export class BatchService {
 
     const finalIsFree = batchData.isFree ?? currentBatch.isFree;
 
-    this.validatePricing(
-      finalIsFree,
-      finalOriginalPrice,
-      finalDiscountPrice,
-    );
+    this.validatePricing(finalIsFree, finalOriginalPrice, finalDiscountPrice);
 
-    // Resolve final start date.
-    // IMPORTANT: Past dates are allowed when updating existing batches.
+    // Past start dates are allowed for existing batches
     const finalStartDate = batchData.startDate ?? currentBatch.startDate;
 
-    // Resolve final schedule using existing database values
+    // Resolve final schedule
     let finalExpiryDate: Date | string | null = currentBatch.expiryDate;
+
     let finalValidityMonths: number | null = currentBatch.validityMonths;
 
-    // If a new expiry date is provided, clear validity
-    if (
-      batchData.expiryDate !== undefined &&
-      batchData.expiryDate !== null
-    ) {
+    if (batchData.expiryDate !== undefined && batchData.expiryDate !== null) {
       finalExpiryDate = batchData.expiryDate;
       finalValidityMonths = null;
     }
 
-    // If a new validity is provided, clear expiry date
     if (
       batchData.validityMonths !== undefined &&
       batchData.validityMonths !== null
@@ -481,7 +497,7 @@ export class BatchService {
       finalExpiryDate = null;
     }
 
-    // Handle explicit null values
+    // Explicit null handling
     if (
       batchData.expiryDate === null &&
       batchData.validityMonths === undefined
@@ -496,40 +512,75 @@ export class BatchService {
       finalValidityMonths = null;
     }
 
-    // Validate final schedule
     this.validateSchedule(finalExpiryDate, finalValidityMonths);
 
-    // Validate expiry date against final start date.
-    // This does not reject a past start date.
     this.validateExpiryDate(finalStartDate, finalExpiryDate);
 
-    // Validate teachers only when teacherIds are supplied
+    // Validate teachers only when supplied
     if (teacherIds !== undefined) {
       await this.validateTeachers(teacherIds);
     }
 
-    // Update batch and synchronize assignments atomically
+    // Prepare update payload
+    const { thumbnail, ...batchFields } = batchData;
+    const updateData: UpdateBatch = {
+      ...batchFields,
+      ...(thumbnail !== undefined && thumbnail !== null ? { thumbnail } : {}),
+    };
+
+    // Always synchronize both schedule fields when either changes.
+    // This ensures the previous schedule value is cleared in DB.
+    const scheduleChanged =
+      batchData.expiryDate !== undefined ||
+      batchData.validityMonths !== undefined;
+
+    if (scheduleChanged) {
+      updateData.expiryDate = finalExpiryDate as Date | null;
+      updateData.validityMonths = finalValidityMonths;
+    }
+
     await db.transaction(async (tx) => {
-      // Update batch fields only when provided
-      if (Object.keys(batchData).length > 0) {
-        const result = await this.batchRepo.update(
-          id,
-          batchData as UpdateBatch,
-          tx,
-        );
+      // Update batch fields
+      if (Object.keys(updateData).length > 0) {
+        const result = await this.batchRepo.update(id, updateData, tx);
 
         if (!result) {
           throw new Error("Failed to update batch.");
         }
       }
 
-      // Sync teachers only when teacherIds is provided
+      // Synchronize teacher assignments using a diff
       if (teacherIds !== undefined) {
-        await this.batchTeacherRepo.deleteByBatchId(id, tx);
+        const uniqueTeacherIds = [...new Set(teacherIds)];
 
-        if (teacherIds.length > 0) {
+        const existingAssignments = await this.batchTeacherRepo.findByBatchId(
+          id,
+          tx,
+        );
+
+        const existingTeacherIds = new Set(
+          existingAssignments.map((assignment) => assignment.teacherId),
+        );
+
+        const requestedTeacherIds = new Set(uniqueTeacherIds);
+
+        const teachersToRemove = [...existingTeacherIds].filter(
+          (teacherId) => !requestedTeacherIds.has(teacherId),
+        );
+
+        const teachersToAdd = uniqueTeacherIds.filter(
+          (teacherId) => !existingTeacherIds.has(teacherId),
+        );
+
+        // Remove only obsolete assignments
+        for (const teacherId of teachersToRemove) {
+          await this.batchTeacherRepo.delete(id, teacherId, tx);
+        }
+
+        // Insert only new assignments
+        if (teachersToAdd.length > 0) {
           await this.batchTeacherRepo.createMany(
-            teacherIds.map((teacherId) => ({
+            teachersToAdd.map((teacherId) => ({
               batchId: id,
               teacherId,
             })),
@@ -559,7 +610,6 @@ export class BatchService {
     };
 
     await db.transaction(async (tx) => {
-      // Fetch all batches within the transaction
       const batches = await this.batchRepo.findAll(tx);
 
       stats.totalProcessed = batches.length;
@@ -572,7 +622,6 @@ export class BatchService {
           today,
         );
 
-        // Skip unchanged records
         if (batch.status === nextStatus) {
           stats.unchanged++;
           continue;
@@ -580,7 +629,6 @@ export class BatchService {
 
         const previousStatus = batch.status;
 
-        // Update batch status
         const updated = await this.batchRepo.update(
           batch.id,
           { status: nextStatus },
@@ -591,16 +639,9 @@ export class BatchService {
           throw new Error(`Failed to update batch status: ${batch.id}`);
         }
 
-        // Track status transitions
-        if (
-          previousStatus === "UPCOMING" &&
-          nextStatus === "ONGOING"
-        ) {
+        if (previousStatus === "UPCOMING" && nextStatus === "ONGOING") {
           stats.upcomingToOngoing++;
-        } else if (
-          previousStatus === "ONGOING" &&
-          nextStatus === "COMPLETED"
-        ) {
+        } else if (previousStatus === "ONGOING" && nextStatus === "COMPLETED") {
           stats.ongoingToCompleted++;
         } else if (
           previousStatus === "UPCOMING" &&
@@ -630,9 +671,7 @@ export class BatchService {
     );
 
     if (!examination || !examination.isActive) {
-      throw new Error(
-        "Cannot publish a batch under an inactive examination.",
-      );
+      throw new Error("Cannot publish a batch under an inactive examination.");
     }
 
     const result = await this.batchRepo.publish(id);
@@ -664,3 +703,5 @@ export class BatchService {
     return this.enrichBatch(result);
   }
 }
+
+export const batchService = new BatchService();

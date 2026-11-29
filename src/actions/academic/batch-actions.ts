@@ -1,3 +1,4 @@
+
 "use server";
 
 import { revalidatePath } from "next/cache";
@@ -5,20 +6,21 @@ import { z } from "zod";
 
 import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchService } from "@/server/services/academic/batch-service";
+
 import {
   createBatchSchema,
   updateBatchSchema,
 } from "@/validations/academic/batch-validation";
 
-// ---------------------------------------------
+// --------------------------------------------------
 // Service
-// ---------------------------------------------
+// --------------------------------------------------
 
 const batchService = new BatchService();
 
-// ---------------------------------------------
+// --------------------------------------------------
 // Types
-// ---------------------------------------------
+// --------------------------------------------------
 
 type ActionResult<T = unknown> = {
   success: boolean;
@@ -41,9 +43,11 @@ type BatchAuthorization =
       result: ActionResult;
     };
 
-// ---------------------------------------------
-// Helpers
-// ---------------------------------------------
+// --------------------------------------------------
+// Validation
+// --------------------------------------------------
+
+const idSchema = z.string().trim().min(1, "ID is required.");
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof z.ZodError) {
@@ -68,10 +72,14 @@ function getValidationError(error: z.ZodError): ActionResult {
   };
 }
 
-/**
- * Authorizes admin or manager actions.
- * Returns the authenticated user ID to avoid duplicate authorization calls.
- */
+function validateId(id: string) {
+  return idSchema.safeParse(id);
+}
+
+// --------------------------------------------------
+// Authorization
+// --------------------------------------------------
+
 async function authorizeBatchAction(): Promise<BatchAuthorization> {
   const authorization = await requireAdminOrManager();
 
@@ -91,25 +99,33 @@ async function authorizeBatchAction(): Promise<BatchAuthorization> {
   };
 }
 
-function revalidateBatchPaths(id: string, slug?: string) {
+// --------------------------------------------------
+// Cache Revalidation
+// --------------------------------------------------
+
+function revalidateBatchPaths(
+  id: string,
+  slugs: (string | undefined)[] = [],
+) {
   revalidatePath("/admin/batches");
   revalidatePath(`/admin/batches/${id}`);
 
   revalidatePath("/manager/batches");
   revalidatePath(`/manager/batches/${id}`);
 
-  if (slug) {
+  for (const slug of new Set(slugs.filter(Boolean))) {
     revalidatePath(`/batch/${slug}`);
   }
 }
 
-function validateId(id: string): boolean {
-  return typeof id === "string" && id.trim().length > 0;
+function revalidateExaminationPaths(examinationId: string) {
+  revalidatePath(`/admin/examinations/${examinationId}`);
+  revalidatePath(`/manager/examinations/${examinationId}`);
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 1. Create Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function createBatchAction(
   formData: z.input<typeof createBatchSchema>,
@@ -121,14 +137,12 @@ export async function createBatchAction(
       return authorization.result;
     }
 
-    // Validate input
     const parsed = createBatchSchema.safeParse(formData);
 
     if (!parsed.success) {
       return getValidationError(parsed.error);
     }
 
-    // Explicitly handle ImageKit media fields
     const batchData = {
       ...parsed.data,
       thumbnail: parsed.data.thumbnail ?? "",
@@ -137,16 +151,13 @@ export async function createBatchAction(
       previewVideoFileId: parsed.data.previewVideoFileId ?? null,
     };
 
-    // Create batch and teacher assignments
     const newBatch = await batchService.createBatch(
       batchData,
       authorization.userId,
     );
 
-    // Revalidate affected pages
-    revalidateBatchPaths(newBatch.id, newBatch.slug);
-
-    revalidatePath(`/admin/examinations/${parsed.data.examinationId}`);
+    revalidateBatchPaths(newBatch.id, [newBatch.slug]);
+    revalidateExaminationPaths(newBatch.examinationId);
 
     return {
       success: true,
@@ -163,9 +174,9 @@ export async function createBatchAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 2. Get All Batches (Admin / Manager)
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function getAllBatchesAction(): Promise<ActionResult> {
   try {
@@ -191,9 +202,9 @@ export async function getAllBatchesAction(): Promise<ActionResult> {
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 3. Get All Published Batches (Public / Student)
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function getAllPublishedBatchesAction(): Promise<ActionResult> {
   try {
@@ -213,42 +224,27 @@ export async function getAllPublishedBatchesAction(): Promise<ActionResult> {
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 4. Update Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function updateBatchAction(
   id: string,
   formData: z.input<typeof updateBatchSchema>,
 ): Promise<ActionResult> {
   try {
-    // 1. Authorization
     const authorization = await authorizeBatchAction();
 
     if (!authorization.authorized) {
       return authorization.result;
     }
 
-    // 2. Validate ID
-    if (!validateId(id)) {
-      return {
-        success: false,
-        error: "Batch ID is required.",
-      };
+    const parsedId = validateId(id);
+
+    if (!parsedId.success) {
+      return getValidationError(parsedId.error);
     }
 
-    // 3. Fetch existing batch
-    const currentBatch = await batchService.getBatchById(id);
-
-    if (!currentBatch) {
-      return {
-        success: false,
-        error: "Batch not found.",
-      };
-    }
-
-    // 4. Validate update payload
-    // updateBatchSchema does not reject past start dates.
     const parsed = updateBatchSchema.safeParse(formData);
 
     if (!parsed.success) {
@@ -257,7 +253,6 @@ export async function updateBatchAction(
 
     const updateData = parsed.data;
 
-    // 5. Check empty payload
     if (Object.keys(updateData).length === 0) {
       return {
         success: false,
@@ -265,24 +260,26 @@ export async function updateBatchAction(
       };
     }
 
-    // 6. Update batch
-    // Existing past start dates are allowed.
-    const updatedBatch = await batchService.updateBatch(id, updateData);
+    const currentBatch = await batchService.getBatchById(
+      parsedId.data,
+    );
 
-    // 7. Revalidate batch pages
-    revalidateBatchPaths(id, currentBatch.slug);
+    const updatedBatch = await batchService.updateBatch(
+      parsedId.data,
+      updateData,
+    );
 
-    if (updatedBatch.slug !== currentBatch.slug) {
-      revalidatePath(`/batch/${updatedBatch.slug}`);
-    }
+    revalidateBatchPaths(parsedId.data, [
+      currentBatch.slug,
+      updatedBatch.slug,
+    ]);
 
-    // 8. Revalidate examination pages
-    revalidatePath(`/admin/examinations/${currentBatch.examinationId}`);
-    revalidatePath(`/manager/examinations/${currentBatch.examinationId}`);
+    revalidateExaminationPaths(currentBatch.examinationId);
 
-    if (updatedBatch.examinationId !== currentBatch.examinationId) {
-      revalidatePath(`/admin/examinations/${updatedBatch.examinationId}`);
-      revalidatePath(`/manager/examinations/${updatedBatch.examinationId}`);
+    if (
+      updatedBatch.examinationId !== currentBatch.examinationId
+    ) {
+      revalidateExaminationPaths(updatedBatch.examinationId);
     }
 
     return {
@@ -300,9 +297,9 @@ export async function updateBatchAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 5. Publish / Unpublish Batch
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function toggleBatchPublishStatusAction(
   id: string,
@@ -315,11 +312,10 @@ export async function toggleBatchPublishStatusAction(
       return authorization.result;
     }
 
-    if (!validateId(id)) {
-      return {
-        success: false,
-        error: "Batch ID is required.",
-      };
+    const parsedId = validateId(id);
+
+    if (!parsedId.success) {
+      return getValidationError(parsedId.error);
     }
 
     if (typeof isPublished !== "boolean") {
@@ -330,10 +326,10 @@ export async function toggleBatchPublishStatusAction(
     }
 
     const updatedBatch = isPublished
-      ? await batchService.publishBatch(id)
-      : await batchService.unpublishBatch(id);
+      ? await batchService.publishBatch(parsedId.data)
+      : await batchService.unpublishBatch(parsedId.data);
 
-    revalidateBatchPaths(id, updatedBatch.slug);
+    revalidateBatchPaths(parsedId.data, [updatedBatch.slug]);
 
     return {
       success: true,
@@ -352,9 +348,9 @@ export async function toggleBatchPublishStatusAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 6. Get Batches By Examination (Admin / Manager)
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function getBatchesByExaminationAction(
   examinationId: string,
@@ -366,15 +362,14 @@ export async function getBatchesByExaminationAction(
       return authorization.result;
     }
 
-    if (!validateId(examinationId)) {
-      return {
-        success: false,
-        error: "Examination ID is required.",
-      };
+    const parsedId = validateId(examinationId);
+
+    if (!parsedId.success) {
+      return getValidationError(parsedId.error);
     }
 
     const batches = await batchService.getBatchesByExamination(
-      examinationId.trim(),
+      parsedId.data,
     );
 
     return {
@@ -391,22 +386,23 @@ export async function getBatchesByExaminationAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 7. Get Published Batch By Slug (Public)
-// ---------------------------------------------
+// --------------------------------------------------
 
 export async function getBatchBySlugAction(
   slug: string,
 ): Promise<ActionResult> {
   try {
-    if (!validateId(slug)) {
-      return {
-        success: false,
-        error: "Batch slug is required.",
-      };
+    const parsedSlug = validateId(slug);
+
+    if (!parsedSlug.success) {
+      return getValidationError(parsedSlug.error);
     }
 
-    const batch = await batchService.getBatchBySlug(slug.trim());
+    const batch = await batchService.getBatchBySlug(
+      parsedSlug.data,
+    );
 
     return {
       success: true,
@@ -422,11 +418,13 @@ export async function getBatchBySlugAction(
   }
 }
 
-// ---------------------------------------------
+// --------------------------------------------------
 // 8. Delete Batch (Soft Delete / Unpublish)
-// ---------------------------------------------
+// --------------------------------------------------
 
-export async function deleteBatchAction(id: string): Promise<ActionResult> {
+export async function deleteBatchAction(
+  id: string,
+): Promise<ActionResult> {
   try {
     const authorization = await authorizeBatchAction();
 
@@ -434,17 +432,18 @@ export async function deleteBatchAction(id: string): Promise<ActionResult> {
       return authorization.result;
     }
 
-    if (!validateId(id)) {
-      return {
-        success: false,
-        error: "Batch ID is required.",
-      };
+    const parsedId = validateId(id);
+
+    if (!parsedId.success) {
+      return getValidationError(parsedId.error);
     }
 
-    // This performs an unpublish operation, not physical deletion.
-    const updatedBatch = await batchService.unpublishBatch(id);
+    // This is an unpublish operation, not physical deletion.
+    const updatedBatch = await batchService.unpublishBatch(
+      parsedId.data,
+    );
 
-    revalidateBatchPaths(id, updatedBatch.slug);
+    revalidateBatchPaths(parsedId.data, [updatedBatch.slug]);
 
     return {
       success: true,

@@ -29,6 +29,6 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
     "**/*.mts"
-  ],
+, "tests/performance/health-test.js"  ],
   "exclude": ["node_modules"]
 }

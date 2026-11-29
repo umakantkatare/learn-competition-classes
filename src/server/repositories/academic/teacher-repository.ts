@@ -2,20 +2,24 @@ import { db } from "@/db";
 import { teacherProfiles } from "@/db/schema/academic-schema";
 import { user } from "@/db/schema/auth-schema";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 import type {
   CreateTeacherPayload,
   UpdateTeacherPayload,
 } from "@/validations/academic/teacher-validations";
 
-// ============================================
+// --------------------------------------------------------------------------
 // TYPES
-// ============================================
+// --------------------------------------------------------------------------
 
 export type TeacherProfile = typeof teacherProfiles.$inferSelect;
 
 export type NewTeacherProfile = typeof teacherProfiles.$inferInsert;
+
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export type DbExecutor = typeof db | DbTransaction;
 
 export type TeacherWithUser = {
   id: TeacherProfile["id"];
@@ -46,17 +50,23 @@ export type UpdateTeacherProfileData = Pick<
   "subject" | "experienceYears" | "qualification" | "bio"
 >;
 
-// ============================================
+// --------------------------------------------------------------------------
 // TEACHER REPOSITORY
-// ============================================
+// --------------------------------------------------------------------------
 
 export class TeacherRepository {
-  // ==========================================
+  // ------------------------------------------------------------------------
   // CREATE TEACHER PROFILE
-  // ==========================================
+  // ------------------------------------------------------------------------
 
-  async create(data: CreateTeacherProfileData): Promise<TeacherProfile> {
-    const [result] = await db.insert(teacherProfiles).values(data).returning();
+  async create(
+    data: CreateTeacherProfileData,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile> {
+    const [result] = await executor
+      .insert(teacherProfiles)
+      .values(data)
+      .returning();
 
     if (!result) {
       throw new Error("Failed to create teacher profile.");
@@ -65,26 +75,23 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // GET ALL TEACHERS WITH USER DETAILS
-  // ==========================================
+  // ------------------------------------------------------------------------
 
-  async findAll(): Promise<TeacherWithUser[]> {
-    return db
+  async findAll(executor: DbExecutor = db): Promise<TeacherWithUser[]> {
+    return executor
       .select({
         id: teacherProfiles.id,
         userId: teacherProfiles.userId,
 
-        // User details
         name: user.name,
         email: user.email,
         phone: user.phoneNumber,
 
-        // Profile image
         image: user.image,
         avatarFileId: user.avatarFileId,
 
-        // Teacher details
         subject: teacherProfiles.subject,
         experienceYears: teacherProfiles.experienceYears,
         qualification: teacherProfiles.qualification,
@@ -94,12 +101,15 @@ export class TeacherRepository {
       .innerJoin(user, eq(teacherProfiles.userId, user.id));
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // FIND TEACHER BY PROFILE ID
-  // ==========================================
+  // ------------------------------------------------------------------------
 
-  async findById(id: string): Promise<TeacherProfile | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
       .select()
       .from(teacherProfiles)
       .where(eq(teacherProfiles.id, id))
@@ -108,12 +118,35 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
-  // FIND TEACHER BY USER ID
-  // ==========================================
+  // ------------------------------------------------------------------------
+  // FIND MULTIPLE TEACHERS BY IDS (BULK)
+  // ------------------------------------------------------------------------
 
-  async findByUserId(userId: string): Promise<TeacherProfile | undefined> {
-    const [result] = await db
+  async findManyByIds(
+    ids: string[],
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+
+    const uniqueIds = [...new Set(ids)];
+
+    return executor
+      .select()
+      .from(teacherProfiles)
+      .where(inArray(teacherProfiles.id, uniqueIds));
+  }
+
+  // ------------------------------------------------------------------------
+  // FIND TEACHER BY USER ID
+  // ------------------------------------------------------------------------
+
+  async findByUserId(
+    userId: string,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
       .select()
       .from(teacherProfiles)
       .where(eq(teacherProfiles.userId, userId))
@@ -122,16 +155,17 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // CHECK USER EMAIL
-  // ==========================================
+  // ------------------------------------------------------------------------
 
   async findUserByEmail(
     email: string,
+    executor: DbExecutor = db,
   ): Promise<{ id: string; email: string } | undefined> {
     const normalizedEmail = email.trim().toLowerCase();
 
-    const [result] = await db
+    const [result] = await executor
       .select({
         id: user.id,
         email: user.email,
@@ -143,13 +177,14 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // UPDATE TEACHER PROFILE
-  // ==========================================
+  // ------------------------------------------------------------------------
 
   async update(
     id: string,
     data: UpdateTeacherProfileData,
+    executor: DbExecutor = db,
   ): Promise<TeacherProfile | undefined> {
     if (Object.keys(data).length === 0) {
       throw new Error(
@@ -157,7 +192,7 @@ export class TeacherRepository {
       );
     }
 
-    const [result] = await db
+    const [result] = await executor
       .update(teacherProfiles)
       .set(data)
       .where(eq(teacherProfiles.id, id))
@@ -166,12 +201,15 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // DELETE TEACHER PROFILE
-  // ==========================================
+  // ------------------------------------------------------------------------
 
-  async delete(id: string): Promise<TeacherProfile | undefined> {
-    const [result] = await db
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
       .delete(teacherProfiles)
       .where(eq(teacherProfiles.id, id))
       .returning();
@@ -179,12 +217,12 @@ export class TeacherRepository {
     return result;
   }
 
-  // ==========================================
+  // ------------------------------------------------------------------------
   // FIND TEACHER BY ID WITH USER DETAILS
-  // ==========================================
+  // ------------------------------------------------------------------------
 
-  async findByIdWithUser(id: string) {
-    const [result] = await db
+  async findByIdWithUser(id: string, executor: DbExecutor = db) {
+    const [result] = await executor
       .select({
         teacher: teacherProfiles,
         user: {
@@ -211,3 +249,9 @@ export class TeacherRepository {
     };
   }
 }
+
+// --------------------------------------------------------------------------
+// REPOSITORY INSTANCE
+// --------------------------------------------------------------------------
+
+export const teacherRepository = new TeacherRepository();
