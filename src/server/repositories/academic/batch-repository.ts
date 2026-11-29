@@ -1,4 +1,3 @@
-
 import { db } from "@/db";
 import { batch } from "@/db/schema/academic-schema";
 import { and, eq, desc } from "drizzle-orm";
@@ -14,9 +13,7 @@ export type UpdateBatch = Partial<
   Omit<NewBatch, "id" | "createdBy" | "createdAt">
 >;
 
-export type DbTransaction = Parameters<
-  Parameters<typeof db.transaction>[0]
->[0];
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type DbExecutor = typeof db | DbTransaction;
 
@@ -42,14 +39,8 @@ export class BatchRepository {
   // Create Batch
   // ------------------------------------------------------------------------
 
-  async create(
-    data: NewBatch,
-    executor: DbExecutor = db,
-  ): Promise<Batch> {
-    const [result] = await executor
-      .insert(batch)
-      .values(data)
-      .returning();
+  async create(data: NewBatch, executor: DbExecutor = db): Promise<Batch> {
+    const [result] = await executor.insert(batch).values(data).returning();
 
     if (!result) {
       throw new Error("Failed to create batch.");
@@ -62,13 +53,8 @@ export class BatchRepository {
   // Find All Batches
   // ------------------------------------------------------------------------
 
-  async findAll(
-    executor: DbExecutor = db,
-  ): Promise<Batch[]> {
-    return executor
-      .select()
-      .from(batch)
-      .orderBy(desc(batch.createdAt));
+  async findAll(executor: DbExecutor = db): Promise<Batch[]> {
+    return executor.select().from(batch).orderBy(desc(batch.createdAt));
   }
 
   // ------------------------------------------------------------------------
@@ -107,9 +93,7 @@ export class BatchRepository {
   // Find All Published Batches
   // ------------------------------------------------------------------------
 
-  async findAllPublished(
-    executor: DbExecutor = db,
-  ): Promise<Batch[]> {
+  async findAllPublished(executor: DbExecutor = db): Promise<Batch[]> {
     return executor
       .select()
       .from(batch)
@@ -180,12 +164,7 @@ export class BatchRepository {
     const [result] = await executor
       .select()
       .from(batch)
-      .where(
-        and(
-          eq(batch.id, id),
-          eq(batch.isPublished, true),
-        ),
-      )
+      .where(and(eq(batch.id, id), eq(batch.isPublished, true)))
       .limit(1);
 
     return result;
@@ -219,12 +198,7 @@ export class BatchRepository {
     const [result] = await executor
       .select()
       .from(batch)
-      .where(
-        and(
-          eq(batch.slug, slug),
-          eq(batch.isPublished, true),
-        ),
-      )
+      .where(and(eq(batch.slug, slug), eq(batch.isPublished, true)))
       .limit(1);
 
     return result;
@@ -275,9 +249,7 @@ export class BatchRepository {
     executor: DbExecutor = db,
   ): Promise<Batch | undefined> {
     if (Object.keys(data).length === 0) {
-      throw new Error(
-        "At least one field is required to update a batch.",
-      );
+      throw new Error("At least one field is required to update a batch.");
     }
 
     const updateData: UpdateBatch = { ...data };
