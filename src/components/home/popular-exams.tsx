@@ -1,66 +1,55 @@
 import Image from "next/image";
-import Link from "next/link";
 
 const exams = [
   {
     name: "NAVY",
     description: "Indian Navy",
     logo: "/images/exams-logo/indian-navy.avif",
-    href: "/exams/navy",
   },
   {
     name: "ARMY",
     description: "Indian Army",
     logo: "/images/exams-logo/indian-army.avif",
-    href: "/exams/army",
   },
   {
     name: "AIRFORCE",
     description: "Indian Airforce",
     logo: "/images/exams-logo/indian-airforce_converted.avif",
-    href: "/exams/airforce",
   },
   {
     name: "SSC",
     description: "Staff Selection Commission",
     logo: "/images/exams-logo/ssc_2.avif",
-    href: "/exams/ssc",
   },
   {
     name: "RAILWAY",
     description: "Railway Exams",
     logo: "/images/exams-logo/indian-railway.avif",
-    href: "/exams/railway",
   },
   {
     name: "PATWARI",
     description: "MP Patwari",
     logo: "/images/exams-logo/mp-patwari.avif",
-    href: "/exams/patwari",
   },
   {
     name: "MP SI",
     description: "MP SI",
     logo: "/images/exams-logo/mp-police.avif",
-    href: "/exams/mp-si",
   },
   {
     name: "MP POLICE",
     description: "MP Police",
     logo: "/images/exams-logo/mp-police.avif",
-    href: "/exams/mp-police",
   },
   {
     name: "FOREST GUARD",
     description: "Forest Guard",
     logo: "/images/exams-logo/indian-forest.avif",
-    href: "/exams/forest-guard",
   },
   {
     name: "MP TET",
     description: "Grade 1, 2, 3",
     logo: "/images/exams-logo/mp-tet.avif",
-    href: "/exams/mp-tet",
   },
 ] as const;
 
@@ -68,8 +57,7 @@ type Exam = (typeof exams)[number];
 
 function ExamCard({ exam }: { exam: Exam }) {
   return (
-    <Link
-      href={exam.href}
+    <div
       className="
         group flex w-[160px] shrink-0 flex-col items-center
         rounded-2xl border border-slate-200/70 bg-white
@@ -77,8 +65,6 @@ function ExamCard({ exam }: { exam: Exam }) {
         transition-all duration-300
         hover:-translate-y-1 hover:border-primary/40 hover:shadow-lg
         sm:w-[175px]
-        focus-visible:outline-none focus-visible:ring-2
-        focus-visible:ring-primary focus-visible:ring-offset-2
       "
     >
       {/* Circular Logo */}
@@ -104,7 +90,7 @@ function ExamCard({ exam }: { exam: Exam }) {
       <p className="mt-1 min-h-8 line-clamp-2 text-[11px] leading-4 text-slate-800">
         {exam.description}
       </p>
-    </Link>
+    </div>
   );
 }
 

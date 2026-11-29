@@ -345,3 +345,41 @@
     transform: none;
   }
 }
+
+
+/* Success Stories Marquee */
+
+.success-marquee {
+  width: 100%;
+  overflow: hidden;
+}
+
+.success-marquee-track {
+  animation: success-scroll 35s linear infinite;
+  will-change: transform;
+}
+
+.success-marquee-reverse {
+  animation-direction: reverse;
+}
+
+.success-marquee:hover .success-marquee-track {
+  animation-play-state: paused;
+}
+
+@keyframes success-scroll {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .success-marquee-track {
+    animation: none;
+  }
+}

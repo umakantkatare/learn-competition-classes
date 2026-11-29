@@ -518,17 +518,12 @@ function BatchEnrollmentCard({
     if (hasAccess) {
       return (
         <div className="space-y-3">
-          <div className="flex items-center justify-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm font-medium text-emerald-600">
-            <CheckCircle2 className="size-5" />
-            Already Enrolled
-          </div>
-
           <Button
             className="w-full"
             size="lg"
             onClick={() => router.push("/my-learning")}
           >
-            Go to My Learning
+            Go to Course
           </Button>
         </div>
       );
