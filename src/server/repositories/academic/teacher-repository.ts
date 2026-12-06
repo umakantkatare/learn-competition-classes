@@ -1,64 +1,60 @@
 import { db } from "@/db";
-import { teacherProfiles } from "@/db/schema/academic-schema";
+import {
+  subject,
+  teacherProfiles,
+  teacherSubjects,
+} from "@/db/schema/academic-schema";
 import { user } from "@/db/schema/auth-schema";
-
-import { eq, inArray } from "drizzle-orm";
-
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import type {
   CreateTeacherPayload,
   UpdateTeacherPayload,
 } from "@/validations/academic/teacher-validations";
 
-// --------------------------------------------------------------------------
-// TYPES
-// --------------------------------------------------------------------------
-
 export type TeacherProfile = typeof teacherProfiles.$inferSelect;
-
 export type NewTeacherProfile = typeof teacherProfiles.$inferInsert;
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
 export type DbExecutor = typeof db | DbTransaction;
 
 export type TeacherWithUser = {
   id: TeacherProfile["id"];
   userId: TeacherProfile["userId"];
-
   name: typeof user.$inferSelect.name;
   email: typeof user.$inferSelect.email;
   phone: typeof user.$inferSelect.phoneNumber;
-
   image: typeof user.$inferSelect.image;
   avatarFileId: typeof user.$inferSelect.avatarFileId;
-
-  subject: TeacherProfile["subject"];
   experienceYears: TeacherProfile["experienceYears"];
   qualification: TeacherProfile["qualification"];
   bio: TeacherProfile["bio"];
 };
 
+export type TeacherWithSubjects = TeacherWithUser & {
+  subjects: Array<{ id: string; name: string }>;
+};
+
 export type CreateTeacherProfileData = Pick<
   CreateTeacherPayload,
-  "subject" | "experienceYears" | "qualification" | "bio"
+  "experienceYears" | "qualification" | "bio"
 > & {
   userId: string;
 };
 
-export type UpdateTeacherProfileData = Pick<
-  UpdateTeacherPayload,
-  "subject" | "experienceYears" | "qualification" | "bio"
+export type UpdateTeacherProfileData = Partial<
+  Pick<UpdateTeacherPayload, "experienceYears" | "qualification" | "bio">
 >;
 
-// --------------------------------------------------------------------------
-// TEACHER REPOSITORY
-// --------------------------------------------------------------------------
+function getLegacySubjectNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .filter((name): name is string => typeof name === "string")
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
 
 export class TeacherRepository {
-  // ------------------------------------------------------------------------
-  // CREATE TEACHER PROFILE
-  // ------------------------------------------------------------------------
-
   async create(
     data: CreateTeacherProfileData,
     executor: DbExecutor = db,
@@ -68,42 +64,114 @@ export class TeacherRepository {
       .values(data)
       .returning();
 
-    if (!result) {
-      throw new Error("Failed to create teacher profile.");
-    }
-
     return result;
   }
 
-  // ------------------------------------------------------------------------
-  // GET ALL TEACHERS WITH USER DETAILS
-  // ------------------------------------------------------------------------
-
-  async findAll(executor: DbExecutor = db): Promise<TeacherWithUser[]> {
-    return executor
+  async findAll(executor: DbExecutor = db): Promise<TeacherWithSubjects[]> {
+    const rows = await executor
       .select({
         id: teacherProfiles.id,
         userId: teacherProfiles.userId,
-
         name: user.name,
         email: user.email,
         phone: user.phoneNumber,
-
         image: user.image,
         avatarFileId: user.avatarFileId,
-
-        subject: teacherProfiles.subject,
         experienceYears: teacherProfiles.experienceYears,
         qualification: teacherProfiles.qualification,
         bio: teacherProfiles.bio,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        legacySubjects: sql<unknown>`to_jsonb(${teacherProfiles})->'subject'`,
       })
       .from(teacherProfiles)
-      .innerJoin(user, eq(teacherProfiles.userId, user.id));
+      .innerJoin(user, eq(teacherProfiles.userId, user.id))
+      .leftJoin(
+        teacherSubjects,
+        eq(teacherProfiles.id, teacherSubjects.teacherId),
+      )
+      .leftJoin(subject, eq(teacherSubjects.subjectId, subject.id))
+      .orderBy(asc(user.name), asc(subject.name));
+
+    const teachers = new Map<string, TeacherWithSubjects>();
+    const legacySubjectsByTeacher = new Map<string, string[]>();
+
+    for (const row of rows) {
+      let teacher = teachers.get(row.id);
+
+      if (!teacher) {
+        teacher = {
+          id: row.id,
+          userId: row.userId,
+          name: row.name,
+          email: row.email,
+          phone: row.phone,
+          image: row.image,
+          avatarFileId: row.avatarFileId,
+          experienceYears: row.experienceYears,
+          qualification: row.qualification,
+          bio: row.bio,
+          subjects: [],
+        };
+        teachers.set(row.id, teacher);
+      }
+
+      const legacyNames = getLegacySubjectNames(row.legacySubjects);
+      if (legacyNames.length > 0) {
+        const names = legacySubjectsByTeacher.get(row.id) ?? [];
+        names.push(...legacyNames);
+        legacySubjectsByTeacher.set(row.id, names);
+      }
+
+      if (row.subjectId && row.subjectName) {
+        teacher.subjects.push({
+          id: row.subjectId,
+          name: row.subjectName,
+        });
+      }
+    }
+
+    for (const [teacherId, legacyNames] of legacySubjectsByTeacher) {
+      const teacher = teachers.get(teacherId);
+      if (!teacher) continue;
+
+      const seenNames = new Set(
+        teacher.subjects.map((item) => item.name.trim().toLowerCase()),
+      );
+
+      for (const name of legacyNames) {
+        const normalizedName = name.toLowerCase();
+        if (seenNames.has(normalizedName)) continue;
+
+        seenNames.add(normalizedName);
+        teacher.subjects.push({
+          id: `legacy:${normalizedName}`,
+          name,
+        });
+      }
+    }
+
+    return Array.from(teachers.values());
   }
 
-  // ------------------------------------------------------------------------
-  // FIND TEACHER BY PROFILE ID
-  // ------------------------------------------------------------------------
+  async replaceSubjects(
+    teacherId: string,
+    subjectIds: string[],
+    executor: DbExecutor = db,
+  ): Promise<void> {
+    await executor
+      .delete(teacherSubjects)
+      .where(eq(teacherSubjects.teacherId, teacherId));
+
+    if (subjectIds.length === 0) return;
+
+    await executor.insert(teacherSubjects).values(
+      subjectIds.map((subjectId) => ({
+        teacherId,
+        subjectId,
+      })),
+    );
+  }
 
   async findById(
     id: string,
@@ -117,109 +185,6 @@ export class TeacherRepository {
 
     return result;
   }
-
-  // ------------------------------------------------------------------------
-  // FIND MULTIPLE TEACHERS BY IDS (BULK)
-  // ------------------------------------------------------------------------
-
-  async findManyByIds(
-    ids: string[],
-    executor: DbExecutor = db,
-  ): Promise<TeacherProfile[]> {
-    if (ids.length === 0) {
-      return [];
-    }
-
-    const uniqueIds = [...new Set(ids)];
-
-    return executor
-      .select()
-      .from(teacherProfiles)
-      .where(inArray(teacherProfiles.id, uniqueIds));
-  }
-
-  // ------------------------------------------------------------------------
-  // FIND TEACHER BY USER ID
-  // ------------------------------------------------------------------------
-
-  async findByUserId(
-    userId: string,
-    executor: DbExecutor = db,
-  ): Promise<TeacherProfile | undefined> {
-    const [result] = await executor
-      .select()
-      .from(teacherProfiles)
-      .where(eq(teacherProfiles.userId, userId))
-      .limit(1);
-
-    return result;
-  }
-
-  // ------------------------------------------------------------------------
-  // CHECK USER EMAIL
-  // ------------------------------------------------------------------------
-
-  async findUserByEmail(
-    email: string,
-    executor: DbExecutor = db,
-  ): Promise<{ id: string; email: string } | undefined> {
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const [result] = await executor
-      .select({
-        id: user.id,
-        email: user.email,
-      })
-      .from(user)
-      .where(eq(user.email, normalizedEmail))
-      .limit(1);
-
-    return result;
-  }
-
-  // ------------------------------------------------------------------------
-  // UPDATE TEACHER PROFILE
-  // ------------------------------------------------------------------------
-
-  async update(
-    id: string,
-    data: UpdateTeacherProfileData,
-    executor: DbExecutor = db,
-  ): Promise<TeacherProfile | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error(
-        "At least one field is required to update a teacher profile.",
-      );
-    }
-
-    const [result] = await executor
-      .update(teacherProfiles)
-      .set(data)
-      .where(eq(teacherProfiles.id, id))
-      .returning();
-
-    return result;
-  }
-
-  // ------------------------------------------------------------------------
-  // DELETE TEACHER PROFILE
-  // ------------------------------------------------------------------------
-
-  async delete(
-    id: string,
-    executor: DbExecutor = db,
-  ): Promise<TeacherProfile | undefined> {
-    const [result] = await executor
-      .delete(teacherProfiles)
-      .where(eq(teacherProfiles.id, id))
-      .returning();
-
-    return result;
-  }
-
-  // ------------------------------------------------------------------------
-  // FIND TEACHER BY ID WITH USER DETAILS
-  // ------------------------------------------------------------------------
 
   async findByIdWithUser(id: string, executor: DbExecutor = db) {
     const [result] = await executor
@@ -239,19 +204,84 @@ export class TeacherRepository {
       .where(eq(teacherProfiles.id, id))
       .limit(1);
 
-    if (!result) {
-      return undefined;
-    }
+    if (!result) return undefined;
 
     return {
       ...result.teacher,
       user: result.user,
     };
   }
-}
 
-// --------------------------------------------------------------------------
-// REPOSITORY INSTANCE
-// --------------------------------------------------------------------------
+  async findManyByIds(
+    ids: string[],
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile[]> {
+    if (ids.length === 0) return [];
+
+    const uniqueIds = [...new Set(ids)];
+
+    return executor
+      .select()
+      .from(teacherProfiles)
+      .where(inArray(teacherProfiles.id, uniqueIds));
+  }
+
+  async findByUserId(
+    userId: string,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
+      .select()
+      .from(teacherProfiles)
+      .where(eq(teacherProfiles.userId, userId))
+      .limit(1);
+
+    return result;
+  }
+
+  async findUserByEmail(
+    email: string,
+    executor: DbExecutor = db,
+  ): Promise<{ id: string; email: string } | undefined> {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const [result] = await executor
+      .select({
+        id: user.id,
+        email: user.email,
+      })
+      .from(user)
+      .where(eq(user.email, normalizedEmail))
+      .limit(1);
+
+    return result;
+  }
+
+  async update(
+    id: string,
+    data: UpdateTeacherProfileData,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
+      .update(teacherProfiles)
+      .set(data)
+      .where(eq(teacherProfiles.id, id))
+      .returning();
+
+    return result;
+  }
+
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<TeacherProfile | undefined> {
+    const [result] = await executor
+      .delete(teacherProfiles)
+      .where(eq(teacherProfiles.id, id))
+      .returning();
+
+    return result;
+  }
+}
 
 export const teacherRepository = new TeacherRepository();

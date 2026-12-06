@@ -2,35 +2,22 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
-import { requireAuth, requireAdmin } from "@/lib/authorize";
-
+import { getCurrentUser } from "@/lib/authorize";
+import { ROLES } from "@/lib/permissions";
 import { EnrollmentService } from "@/server/services/academic/enrollment-service";
-
+import { createEnrollmentSchema } from "@/validations/academic/academic-validations";
 import {
-  createEnrollmentSchema,
-  updateEnrollmentSchema,
-} from "@/validations/academic/academic-validations";
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const enrollmentService = new EnrollmentService();
-
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  hasAccess?: boolean;
-  message?: string;
-  error?: string;
-};
 
 // ---------------------------------------------
 // Validation
 // ---------------------------------------------
 
-const idSchema = z
-  .string()
-  .trim()
-  .min(1, "ID is required.")
-  .max(128, "Invalid ID.");
+const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
 const enrollmentExpiryUpdateSchema = z
   .object({
@@ -38,37 +25,61 @@ const enrollmentExpiryUpdateSchema = z
   })
   .strict();
 
+const extraMonthsSchema = z
+  .number()
+  .int("Extra months must be a whole number.")
+  .min(1, "At least one month is required.")
+  .max(24, "Cannot extend by more than 24 months at once.");
+
 // ---------------------------------------------
 // Helpers
 // ---------------------------------------------
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
+async function authorizeAdminAction(): Promise<ActionResult<never> | null> {
+  const user = await getCurrentUser();
+
+  if (!user) {
+    return {
+      success: false,
+      code: "UNAUTHORIZED",
+      error: "Authentication is required. Please log in.",
+      message: "Authentication is required. Please log in.",
+      status: 401,
+    };
   }
 
-  if (error instanceof Error) {
-    return error.message;
+  if (user.role !== ROLES.ADMIN) {
+    return {
+      success: false,
+      code: "FORBIDDEN",
+      error: "Only administrators can perform this action.",
+      message: "Only administrators can perform this action.",
+      status: 403,
+    };
   }
 
-  return "An unexpected error occurred.";
+  return null;
 }
 
 function revalidateEnrollmentPaths(): void {
   revalidatePath("/admin/enrollments");
+  revalidatePath("/manager/enrollments");
   revalidatePath("/dashboard/my-batches");
   revalidatePath("/student/my-batches");
 }
 
 // ---------------------------------------------
-// 1. Create Enrollment - ADMIN ONLY
+// 1. Create Enrollment (Admin only)
 // ---------------------------------------------
 
 export async function createEnrollmentAction(
-  input: z.infer<typeof createEnrollmentSchema>,
-): Promise<ActionResult> {
+  input: z.input<typeof createEnrollmentSchema>,
+): Promise<
+  ActionResult<Awaited<ReturnType<EnrollmentService["enrollStudent"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
     const validatedData = createEnrollmentSchema.parse(input);
 
@@ -84,27 +95,28 @@ export async function createEnrollmentAction(
       success: true,
       data: enrollment,
       message: "Student enrolled successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 2. Update Enrollment - ADMIN ONLY
+// 2. Update Enrollment Expiry (Admin only)
 // ---------------------------------------------
 
 export async function updateEnrollmentAction(
   id: string,
-  input: z.infer<typeof updateEnrollmentSchema>,
-): Promise<ActionResult> {
+  input: z.input<typeof enrollmentExpiryUpdateSchema>,
+): Promise<
+  ActionResult<Awaited<ReturnType<EnrollmentService["updateEnrollment"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    const enrollmentId = idSchema.parse(id);
+    const enrollmentId = uuidSchema.parse(id);
     const validatedData = enrollmentExpiryUpdateSchema.parse(input);
 
     const updatedEnrollment = await enrollmentService.updateEnrollment(
@@ -118,27 +130,34 @@ export async function updateEnrollmentAction(
       success: true,
       data: updatedEnrollment,
       message: "Enrollment updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 3. Check Access - AUTHENTICATED USER
+// 3. Check Valid Access (Authenticated User)
 // ---------------------------------------------
 
 export async function checkValidAccessAction(
   batchId: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ hasAccess: boolean }>> {
   try {
-    const validatedBatchId = idSchema.parse(batchId);
+    const user = await getCurrentUser();
 
-    const user = await requireAuth();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
+      };
+    }
 
+    const validatedBatchId = uuidSchema.parse(batchId);
     const hasAccess = await enrollmentService.hasValidAccess(
       user.id,
       validatedBatchId,
@@ -146,46 +165,67 @@ export async function checkValidAccessAction(
 
     return {
       success: true,
-      hasAccess,
+      data: { hasAccess },
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      hasAccess: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 4. Get User Enrollment History
+// 4. Get User Enrollment History (Authenticated User)
 // ---------------------------------------------
 
-export async function getUserEnrollmentsAction(): Promise<ActionResult> {
+export async function getUserEnrollmentsAction(): Promise<
+  ActionResult<Awaited<ReturnType<EnrollmentService["getUserEnrollments"]>>>
+> {
   try {
-    const user = await requireAuth();
+    const user = await getCurrentUser();
+
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
+      };
+    }
 
     const enrollments = await enrollmentService.getUserEnrollments(user.id);
 
     return {
       success: true,
       data: enrollments,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 5. Get My Batches - AUTHENTICATED USER
+// 5. Get My Batches (Authenticated User)
 // ---------------------------------------------
 
-export async function getMyBatchesAction(): Promise<ActionResult> {
+export async function getMyBatchesAction(): Promise<
+  ActionResult<
+    Awaited<ReturnType<EnrollmentService["getUserEnrollmentsWithBatch"]>>
+  >
+> {
   try {
-    const user = await requireAuth();
+    const user = await getCurrentUser();
+
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
+      };
+    }
 
     const batches = await enrollmentService.getUserEnrollmentsWithBatch(
       user.id,
@@ -194,27 +234,27 @@ export async function getMyBatchesAction(): Promise<ActionResult> {
     return {
       success: true,
       data: batches,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 6. Revoke Enrollment - ADMIN ONLY
+// 6. Revoke Enrollment (Admin only)
 // ---------------------------------------------
 
 export async function revokeEnrollmentAction(
   enrollmentId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<EnrollmentService["revokeEnrollment"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    const validatedId = idSchema.parse(enrollmentId);
-
+    const validatedId = uuidSchema.parse(enrollmentId);
     const enrollment = await enrollmentService.revokeEnrollment(validatedId);
 
     revalidateEnrollmentPaths();
@@ -223,34 +263,29 @@ export async function revokeEnrollmentAction(
       success: true,
       data: enrollment,
       message: "Enrollment access has been revoked.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
 // ---------------------------------------------
-// 7. Extend Enrollment Validity - ADMIN ONLY
+// 7. Extend Enrollment Validity (Admin only)
 // ---------------------------------------------
 
 export async function extendValidityAction(
   enrollmentId: string,
   extraMonths: number,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<EnrollmentService["extendValidity"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    const validatedId = idSchema.parse(enrollmentId);
-
-    const validatedMonths = z
-      .number()
-      .int()
-      .min(1, "At least one month is required.")
-      .max(24, "Cannot extend by more than 24 months at once.")
-      .parse(extraMonths);
+    const validatedId = uuidSchema.parse(enrollmentId);
+    const validatedMonths = extraMonthsSchema.parse(extraMonths);
 
     const updatedEnrollment = await enrollmentService.extendValidity(
       validatedId,
@@ -262,12 +297,10 @@ export async function extendValidityAction(
     return {
       success: true,
       data: updatedEnrollment,
-      message: `Validity extended by ${validatedMonths} months.`,
+      message: `Validity extended by ${validatedMonths} month(s).`,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }

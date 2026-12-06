@@ -1,190 +1,218 @@
 "use server";
 
-import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
-import { auth } from "@/lib/auth";
+import { requireAdminOrManager } from "@/lib/authorize";
 import { LectureService } from "@/server/services/academic/lecture-service";
 import {
   createLectureSchema,
   updateLectureSchema,
 } from "@/validations/academic/academic-validations";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const lectureService = new LectureService();
+const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+function revalidateLecturePaths(
+  lectureId?: string,
+  chapterIds: (string | undefined)[] = [],
+  subjectIds: (string | undefined)[] = [],
+) {
+  revalidatePath("/admin/lectures");
+  revalidatePath("/manager/lectures");
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
+  if (lectureId) {
+    revalidatePath(`/admin/lectures/${lectureId}`);
+    revalidatePath(`/manager/lectures/${lectureId}`);
   }
 
-  if (error instanceof Error) {
-    return error.message;
+  for (const chapterId of new Set(chapterIds.filter(Boolean))) {
+    revalidatePath(`/admin/chapters/${chapterId}`);
+    revalidatePath(`/manager/chapters/${chapterId}`);
   }
 
-  return "An unexpected error occurred.";
+  for (const subjectId of new Set(subjectIds.filter(Boolean))) {
+    revalidatePath(`/admin/subjects/${subjectId}`);
+    revalidatePath(`/manager/subjects/${subjectId}`);
+  }
 }
 
-async function requireAdminOrManager(): Promise<boolean> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+async function authorizeLectureAction(): Promise<ActionResult<never> | null> {
+  const authorization = await requireAdminOrManager();
 
-  return ["ADMIN", "MANAGER"].includes(session?.user?.role ?? "");
+  if (!authorization.authorized) {
+    return {
+      success: false,
+      code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authorization.error ?? "You do not have permission to perform this action.",
+      message: authorization.message,
+      status: authorization.status,
+    };
+  }
+
+  return null;
 }
 
-// 1. Create Lecture
+// 1. Create Lecture (Admin / Manager)
 export async function createLectureAction(
-  formData: z.infer<typeof createLectureSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof createLectureSchema>,
+): Promise<ActionResult<Awaited<ReturnType<LectureService["createLecture"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
 
-    const parsed = createLectureSchema.safeParse(formData);
+    const validatedData = createLectureSchema.parse(formData);
+    const lecture = await lectureService.createLecture(validatedData);
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    const lecture = await lectureService.createLecture(parsed.data);
-
-    revalidatePath("/admin/lectures");
-    revalidatePath(`/admin/chapters/${lecture.chapterId}`);
-    revalidatePath(`/admin/subjects/${lecture.subjectId}`);
+    revalidateLecturePaths(
+      lecture.id,
+      [lecture.chapterId],
+      [lecture.subjectId],
+    );
 
     return {
       success: true,
       data: lecture,
       message: "Lecture created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 2. Update Lecture
+// 2. Update Lecture (Admin / Manager)
 export async function updateLectureAction(
   id: string,
-  formData: z.infer<typeof updateLectureSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof updateLectureSchema>,
+): Promise<ActionResult<Awaited<ReturnType<LectureService["updateLecture"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
+
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateLectureSchema.parse(formData);
+
+    // Purane relationships sirf tab fetch karo jab chapterId ya subjectId update ho raha ho
+    let previousChapterId: string | undefined;
+    let previousSubjectId: string | undefined;
+
+    if (
+      validatedData.chapterId !== undefined ||
+      validatedData.subjectId !== undefined
+    ) {
+      const existingLecture = await lectureService.getLectureById(validatedId);
+      previousChapterId = existingLecture.chapterId;
+      previousSubjectId = existingLecture.subjectId;
     }
 
-    if (!id?.trim()) {
-      return { success: false, error: "Lecture ID is required." };
-    }
+    const updatedLecture = await lectureService.updateLecture(
+      validatedId,
+      validatedData,
+    );
 
-    const parsed = updateLectureSchema.safeParse(formData);
-
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    // Preserve old relationships for cache invalidation.
-    const existingLecture = await lectureService.getLectureById(id);
-
-    const updatedLecture = await lectureService.updateLecture(id, parsed.data);
-
-    revalidatePath("/admin/lectures");
-    revalidatePath(`/admin/lectures/${id}`);
-
-    revalidatePath(`/admin/chapters/${existingLecture.chapterId}`);
-    revalidatePath(`/admin/subjects/${existingLecture.subjectId}`);
-
-    revalidatePath(`/admin/chapters/${updatedLecture.chapterId}`);
-    revalidatePath(`/admin/subjects/${updatedLecture.subjectId}`);
+    revalidateLecturePaths(
+      validatedId,
+      [previousChapterId, updatedLecture.chapterId],
+      [previousSubjectId, updatedLecture.subjectId],
+    );
 
     return {
       success: true,
       data: updatedLecture,
       message: "Lecture updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 3. Get Lectures by Chapter
+// 3. Get Lectures by Chapter (Admin / Manager)
 export async function getLecturesByChapterAction(
   chapterId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<LectureService["getLecturesByChapter"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
 
-    if (!chapterId?.trim()) {
-      return { success: false, error: "Chapter ID is required." };
-    }
+    const validatedChapterId = uuidSchema.parse(chapterId);
+    const lectures =
+      await lectureService.getLecturesByChapter(validatedChapterId);
 
-    const lectures = await lectureService.getLecturesByChapter(chapterId);
-
-    return { success: true, data: lectures };
+    return { success: true, data: lectures, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 4. Get Lecture by ID
-export async function getLectureByIdAction(id: string): Promise<ActionResult> {
+// 4. Get Lectures by Batch (Admin / Manager)
+export async function getLecturesByBatchAction(
+  batchId: string,
+): Promise<
+  ActionResult<Awaited<ReturnType<LectureService["getLecturesByBatch"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Lecture ID is required." };
-    }
+    const validatedBatchId = uuidSchema.parse(batchId);
+    const lectures = await lectureService.getLecturesByBatch(validatedBatchId);
 
-    const lecture = await lectureService.getLectureById(id);
-
-    return { success: true, data: lecture };
+    return { success: true, data: lectures, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 5. Delete Lecture
-export async function deleteLectureAction(id: string): Promise<ActionResult> {
+// 5. Get Lecture by ID (Admin / Manager)
+export async function getLectureByIdAction(
+  id: string,
+): Promise<
+  ActionResult<Awaited<ReturnType<LectureService["getLectureById"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Lecture ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const lecture = await lectureService.getLectureById(validatedId);
 
-    const lecture = await lectureService.getLectureById(id);
+    return { success: true, data: lecture, status: 200 };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}
 
-    await lectureService.deleteLecture(id);
+// 6. Delete Lecture (Admin / Manager)
+export async function deleteLectureAction(
+  id: string,
+): Promise<ActionResult<Awaited<ReturnType<LectureService["deleteLecture"]>>>> {
+  try {
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
 
-    revalidatePath("/admin/lectures");
-    revalidatePath(`/admin/chapters/${lecture.chapterId}`);
-    revalidatePath(`/admin/subjects/${lecture.subjectId}`);
+    const validatedId = uuidSchema.parse(id);
+    const deletedLecture = await lectureService.deleteLecture(validatedId);
+
+    revalidateLecturePaths(
+      validatedId,
+      [deletedLecture.chapterId],
+      [deletedLecture.subjectId],
+    );
 
     return {
       success: true,
+      data: deletedLecture,
       message: "Lecture deleted successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }

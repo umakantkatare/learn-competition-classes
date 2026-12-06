@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-
+import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { studentService } from "@/server/services/academic/student-service";
+import { handleApiError } from "@/helper/errors/handle-api-error";
+
+const uuidSchema = z.string().trim().uuid("Invalid batch ID.");
 
 type RouteContext = {
   params: Promise<{
@@ -9,6 +12,7 @@ type RouteContext = {
   }>;
 };
 
+// GET /api/students/batch/:batchId (Admin / Manager only)
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
     const authResult = await requireAdminOrManager();
@@ -17,42 +21,27 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       return NextResponse.json(
         {
           success: false,
+          error: authResult.error,
           message: authResult.message,
         },
-        { status: authResult.status },
+        { status: authResult.status, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const { batchId } = await params;
-
-    if (!batchId?.trim()) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Batch ID is required",
-        },
-        { status: 400 },
-      );
-    }
-
+    const batchId = uuidSchema.parse((await params).batchId);
     const totalStudents = await studentService.getStudentsByBatchId(batchId);
-
-    return NextResponse.json({
-      success: true,
-      data: {
-        batchId,
-        totalStudents,
-      },
-    });
-  } catch (error) {
-    console.error("Get batch students error:", error);
 
     return NextResponse.json(
       {
-        success: false,
-        message: "Internal server error",
+        success: true,
+        data: {
+          batchId,
+          totalStudents,
+        },
       },
-      { status: 500 },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }

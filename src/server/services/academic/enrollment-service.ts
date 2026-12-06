@@ -1,33 +1,16 @@
 import "server-only";
 
+import { db } from "@/db";
 import {
   EnrollmentRepository,
-  type Enrollment,
   type CreateEnrollmentData,
+  type Enrollment,
   type UpdateEnrollment,
 } from "@/server/repositories/academic/enrollment-repository";
-
 import { BatchRepository } from "@/server/repositories/academic/batch-repository";
-
-// ---------------------------------------------
-// Errors
-// ---------------------------------------------
-
-export class EnrollmentError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number,
-  ) {
-    super(message);
-    this.name = "EnrollmentError";
-  }
-}
+import { AppError, getPgError } from "@/helper/errors/app-error";
 
 type EnrollmentExpiryUpdate = Pick<UpdateEnrollment, "expiresAt">;
-
-// ---------------------------------------------
-// Enrollment Service
-// ---------------------------------------------
 
 export class EnrollmentService {
   private static readonly MAX_EXTENSION_MONTHS = 24;
@@ -39,24 +22,61 @@ export class EnrollmentService {
   ) {}
 
   // ---------------------------------------------
+  // Error Handler
+  // ---------------------------------------------
+
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
+
+    if (pgError?.code === "23505") {
+      throw new AppError(
+        "Student already has an active enrollment in this batch.",
+        409,
+        "ALREADY_ENROLLED",
+        "batchId",
+      );
+    }
+
+    if (pgError?.code === "23503") {
+      const constraint = pgError.constraint ?? "";
+
+      if (constraint.includes("batch")) {
+        throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
+      }
+
+      if (constraint.includes("user")) {
+        throw new AppError("User not found.", 404, "USER_NOT_FOUND", "userId");
+      }
+
+      if (constraint.includes("order")) {
+        throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND", "orderId");
+      }
+
+      throw new AppError("Invalid reference provided.", 400, "INVALID_REFERENCE");
+    }
+
+    throw error;
+  }
+
+  // ---------------------------------------------
   // Validation Helpers
   // ---------------------------------------------
 
   private validateId(value: string, fieldName: string): string {
     if (typeof value !== "string") {
-      throw new EnrollmentError(`Invalid ${fieldName}.`, 400);
+      throw new AppError(`Invalid ${fieldName}.`, 400, "INVALID_ID");
     }
 
-    const normalizedValue = value.trim();
+    const normalized = value.trim();
 
     if (
-      normalizedValue.length === 0 ||
-      normalizedValue.length > EnrollmentService.MAX_ID_LENGTH
+      normalized.length === 0 ||
+      normalized.length > EnrollmentService.MAX_ID_LENGTH
     ) {
-      throw new EnrollmentError(`Invalid ${fieldName}.`, 400);
+      throw new AppError(`Invalid ${fieldName}.`, 400, "INVALID_ID");
     }
 
-    return normalizedValue;
+    return normalized;
   }
 
   private validateDate(
@@ -67,7 +87,7 @@ export class EnrollmentService {
       value != null &&
       (!(value instanceof Date) || Number.isNaN(value.getTime()))
     ) {
-      throw new EnrollmentError(`Invalid ${fieldName}.`, 400);
+      throw new AppError(`Invalid ${fieldName}.`, 400, "INVALID_DATE");
     }
   }
 
@@ -81,11 +101,12 @@ export class EnrollmentService {
       value <= 0 ||
       (max !== undefined && value > max)
     ) {
-      throw new EnrollmentError(
+      throw new AppError(
         max
           ? `${fieldName} must be between 1 and ${max}.`
           : `${fieldName} must be a positive integer.`,
         400,
+        "INVALID_NUMBER",
       );
     }
   }
@@ -94,10 +115,6 @@ export class EnrollmentService {
   // Expiry Helpers
   // ---------------------------------------------
 
-  /**
-   * Add calendar months without overflowing the target month.
-   * Example: January 31 + 1 month = February 28/29.
-   */
   private addMonths(date: Date, months: number): Date {
     const result = new Date(date);
     const originalDay = result.getUTCDate();
@@ -114,11 +131,6 @@ export class EnrollmentService {
     return result;
   }
 
-  /**
-   * Batch must have exactly one expiry configuration:
-   * 1. Fixed expiry date.
-   * 2. Enrollment-based validity months.
-   */
   private calculateExpiryDate(
     enrolledAt: Date,
     validityMonths: number | null,
@@ -131,54 +143,51 @@ export class EnrollmentService {
     const hasFixedExpiry = batchExpiryDate !== null;
 
     if (hasValidity === hasFixedExpiry) {
-      throw new EnrollmentError(
+      throw new AppError(
         "Batch must have either validity months or a fixed expiry date.",
         400,
+        "INVALID_BATCH_SCHEDULE",
       );
     }
 
-    // Fixed expiry
     if (batchExpiryDate !== null) {
       const expiryDate = new Date(batchExpiryDate);
 
       if (expiryDate.getTime() <= enrolledAt.getTime()) {
-        throw new EnrollmentError("This batch has already expired.", 400);
+        throw new AppError(
+          "This batch has already expired.",
+          400,
+          "BATCH_EXPIRED",
+        );
       }
 
       return expiryDate;
     }
 
-    // Validity-based expiry
-    if (validityMonths === null) {
-      throw new EnrollmentError("Batch expiry configuration is missing.", 400);
-    }
-
-    this.validatePositiveInteger(validityMonths, "Batch validity");
-
-    return this.addMonths(enrolledAt, validityMonths);
+    this.validatePositiveInteger(validityMonths!, "Batch validity");
+    return this.addMonths(enrolledAt, validityMonths!);
   }
 
   private isExpired(expiresAt: Date | null, now = new Date()): boolean {
     return expiresAt !== null && expiresAt.getTime() <= now.getTime();
   }
 
-  // ---------------------------------------------
-  // Enrollment Helpers
-  // ---------------------------------------------
-
-  private assertEnrollmentCanBeModified(enrollmentRecord: Enrollment): void {
-    if (enrollmentRecord.status === "REFUNDED") {
-      throw new EnrollmentError("Refunded enrollment cannot be modified.", 409);
+  private assertEnrollmentCanBeModified(record: Enrollment): void {
+    if (record.status === "REFUNDED") {
+      throw new AppError(
+        "Refunded enrollment cannot be modified.",
+        409,
+        "ENROLLMENT_REFUNDED",
+      );
     }
   }
 
   private async requireEnrollment(enrollmentId: string): Promise<Enrollment> {
     const id = this.validateId(enrollmentId, "Enrollment ID");
-
     const record = await this.enrollmentRepo.findById(id);
 
     if (!record) {
-      throw new EnrollmentError("Enrollment not found.", 404);
+      throw new AppError("Enrollment not found.", 404, "ENROLLMENT_NOT_FOUND");
     }
 
     return record;
@@ -195,58 +204,37 @@ export class EnrollmentService {
   ): Promise<Enrollment> {
     const normalizedUserId = this.validateId(userId, "User ID");
     const normalizedBatchId = this.validateId(batchId, "Batch ID");
-
     const normalizedOrderId =
       orderId !== undefined ? this.validateId(orderId, "Order ID") : null;
 
-    const batch = await this.batchRepo.findById(normalizedBatchId);
+    // Parallel read (1 roundtrip)
+    const [batchItem, existing] = await Promise.all([
+      this.batchRepo.findById(normalizedBatchId),
+      this.enrollmentRepo.checkEnrollment(normalizedUserId, normalizedBatchId),
+    ]);
 
-    if (!batch) {
-      throw new EnrollmentError("Batch not found.", 404);
+    if (!batchItem) {
+      throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
     }
 
     const now = new Date();
-
     const expiresAt = this.calculateExpiryDate(
       now,
-      batch.validityMonths ?? null,
-      batch.expiryDate ?? null,
+      batchItem.validityMonths ?? null,
+      batchItem.expiryDate ?? null,
     );
 
-    const existing = await this.enrollmentRepo.checkEnrollment(
-      normalizedUserId,
-      normalizedBatchId,
-    );
-
-    if (existing) {
-      // Already enrolled and access is valid
-      if (
-        existing.status === "ACTIVE" &&
-        !this.isExpired(existing.expiresAt, now)
-      ) {
-        throw new EnrollmentError(
-          "Student is already enrolled in this batch.",
-          409,
-        );
-      }
-
-      // An ACTIVE record whose expiry date has passed
-      // must be marked EXPIRED before creating a new record.
-      if (existing.status === "ACTIVE") {
-        const expired = await this.enrollmentRepo.update(existing.id, {
-          status: "EXPIRED",
-        });
-
-        if (!expired) {
-          throw new EnrollmentError(
-            "Failed to expire previous enrollment.",
-            500,
-          );
-        }
-      }
-
-      // EXPIRED and REFUNDED records remain in history.
-      // A new enrollment record will be created below.
+    if (
+      existing &&
+      existing.status === "ACTIVE" &&
+      !this.isExpired(existing.expiresAt, now)
+    ) {
+      throw new AppError(
+        "Student is already enrolled in this batch.",
+        409,
+        "ALREADY_ENROLLED",
+        "batchId",
+      );
     }
 
     const enrollmentData: CreateEnrollmentData = {
@@ -256,11 +244,44 @@ export class EnrollmentService {
       expiresAt,
     };
 
-    return this.enrollmentRepo.create(enrollmentData);
+    try {
+      return await db.transaction(async (tx) => {
+        if (existing?.status === "ACTIVE") {
+          const expired = await this.enrollmentRepo.update(
+            existing.id,
+            { status: "EXPIRED" },
+            tx,
+          );
+
+          if (!expired) {
+            throw new AppError(
+              "Failed to expire previous enrollment.",
+              500,
+              "EXPIRE_FAILED",
+            );
+          }
+        }
+
+        const created = await this.enrollmentRepo.create(enrollmentData, tx);
+
+        if (!created) {
+          throw new AppError(
+            "Failed to create enrollment.",
+            500,
+            "CREATE_FAILED",
+          );
+        }
+
+        return created;
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
   }
 
   // ---------------------------------------------
-  // Access Validation
+  // Access Validation & Reads
   // ---------------------------------------------
 
   async hasValidAccess(userId: string, batchId: string): Promise<boolean> {
@@ -272,60 +293,44 @@ export class EnrollmentService {
       normalizedBatchId,
     );
 
-    if (!record) {
-      return false;
-    }
-
+    if (!record) return false;
     return !this.isExpired(record.expiresAt);
   }
 
-  // ---------------------------------------------
-  // Read Operations
-  // ---------------------------------------------
-
   async getUserEnrollments(userId: string): Promise<Enrollment[]> {
     const normalizedUserId = this.validateId(userId, "User ID");
-
     return this.enrollmentRepo.findUserEnrollments(normalizedUserId);
   }
 
-  // ---------------------------------------------
-  // My Batches
-  // ---------------------------------------------
-
   async getUserEnrollmentsWithBatch(userId: string) {
     const normalizedUserId = this.validateId(userId, "User ID");
-
     return this.enrollmentRepo.findUserEnrollmentsWithBatch(normalizedUserId);
   }
 
   // ---------------------------------------------
-  // Revoke Enrollment
+  // Revoke / Extend / Update
   // ---------------------------------------------
 
   async revokeEnrollment(enrollmentId: string): Promise<Enrollment> {
     const record = await this.requireEnrollment(enrollmentId);
-
     this.assertEnrollmentCanBeModified(record);
 
-    if (record.status === "EXPIRED") {
-      return record;
-    }
+    if (record.status === "EXPIRED") return record;
 
     const updated = await this.enrollmentRepo.update(record.id, {
       status: "EXPIRED",
     });
 
     if (!updated) {
-      throw new EnrollmentError("Failed to revoke enrollment.", 500);
+      throw new AppError(
+        "Failed to revoke enrollment.",
+        500,
+        "REVOKE_FAILED",
+      );
     }
 
     return updated;
   }
-
-  // ---------------------------------------------
-  // Extend Enrollment Validity
-  // ---------------------------------------------
 
   async extendValidity(
     enrollmentId: string,
@@ -338,11 +343,9 @@ export class EnrollmentService {
     );
 
     const record = await this.requireEnrollment(enrollmentId);
-
     this.assertEnrollmentCanBeModified(record);
 
     const now = new Date();
-
     const baseDate =
       record.expiresAt && !this.isExpired(record.expiresAt, now)
         ? record.expiresAt
@@ -350,61 +353,68 @@ export class EnrollmentService {
 
     const expiresAt = this.addMonths(baseDate, extraMonths);
 
-    if (Number.isNaN(expiresAt.getTime())) {
-      throw new EnrollmentError(
-        "Failed to calculate extended expiry date.",
-        500,
-      );
+    try {
+      const updated = await this.enrollmentRepo.update(record.id, {
+        expiresAt,
+        status: "ACTIVE",
+      });
+
+      if (!updated) {
+        throw new AppError(
+          "Failed to extend enrollment validity.",
+          500,
+          "EXTEND_FAILED",
+        );
+      }
+
+      return updated;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
-
-    const updated = await this.enrollmentRepo.update(record.id, {
-      expiresAt,
-      status: "ACTIVE",
-    });
-
-    if (!updated) {
-      throw new EnrollmentError("Failed to extend enrollment validity.", 500);
-    }
-
-    return updated;
   }
-
-  // ---------------------------------------------
-  // Restricted Enrollment Update
-  // ---------------------------------------------
 
   async updateEnrollment(
     enrollmentId: string,
     input: EnrollmentExpiryUpdate,
   ): Promise<Enrollment> {
-    const record = await this.requireEnrollment(enrollmentId);
-
-    this.assertEnrollmentCanBeModified(record);
-
     const keys = Object.keys(input);
 
     if (keys.length === 0 || input.expiresAt === undefined) {
-      throw new EnrollmentError(
+      throw new AppError(
         "At least one field is required to update enrollment.",
         400,
+        "EMPTY_UPDATE",
       );
     }
 
     if (keys.some((key) => key !== "expiresAt")) {
-      throw new EnrollmentError(
+      throw new AppError(
         "Only expiresAt can be updated through this operation.",
         400,
+        "INVALID_UPDATE_FIELD",
       );
     }
 
     this.validateDate(input.expiresAt, "Expiry date");
 
-    const updated = await this.enrollmentRepo.update(record.id, input);
+    const record = await this.requireEnrollment(enrollmentId);
+    this.assertEnrollmentCanBeModified(record);
+
+    const updated = await this.enrollmentRepo.update(record.id, {
+      expiresAt: input.expiresAt,
+    });
 
     if (!updated) {
-      throw new EnrollmentError("Failed to update enrollment.", 500);
+      throw new AppError(
+        "Failed to update enrollment.",
+        500,
+        "UPDATE_FAILED",
+      );
     }
 
     return updated;
   }
 }
+
+export const enrollmentService = new EnrollmentService();

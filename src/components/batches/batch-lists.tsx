@@ -81,12 +81,27 @@ function hasValue(value: unknown): boolean {
   return value !== null && value !== undefined && value !== "";
 }
 
+function getBatchTeachers(batch: Batch) {
+  const teachers = new Map<
+    string,
+    { id: string; name: string; image: string | null }
+  >();
+
+  for (const subject of batch.subjects) {
+    for (const teacher of subject.teachers) {
+      teachers.set(teacher.teacherId, {
+        id: teacher.teacherId,
+        name: teacher.user.name || "Unknown Teacher",
+        image: teacher.user.image,
+      });
+    }
+  }
+
+  return [...teachers.values()];
+}
+
 function getTeacherNames(batch: Batch): string[] {
-  return (
-    batch.teachers
-      ?.map((item) => item.teacher?.user?.name)
-      .filter((name): name is string => Boolean(name)) ?? []
-  );
+  return getBatchTeachers(batch).map((teacher) => teacher.name);
 }
 
 function getBatchSearchText(batch: Batch): string {
@@ -289,6 +304,8 @@ function BatchCard({
   batch: Batch;
   onEdit: (batch: Batch) => void;
 }) {
+  const teachers = getBatchTeachers(batch);
+
   return (
     <Card className="group flex h-full flex-col overflow-hidden rounded-card border-border/70 bg-card pt-0 shadow-sm transition-shadow hover:shadow-md">
       {/* Thumbnail */}
@@ -397,19 +414,15 @@ function BatchCard({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium">Teachers</span>
-
             <span className="text-xs text-muted-foreground">
-              {batch.teachers?.length ?? 0} assigned
+              {teachers.length} assigned
             </span>
           </div>
 
-          {batch.teachers?.length ? (
+          {teachers.length ? (
             <div className="grid grid-cols-2 gap-2">
-              {batch.teachers.map((item, index) => {
-                const teacher = item.teacher;
-                const name = teacher?.user?.name?.trim() || "Unknown Teacher";
-                const image = teacher?.user?.image;
-
+              {teachers.map((teacher) => {
+                const name = teacher.name.trim() || "Unknown Teacher";
                 const initials = name
                   .split(/\s+/)
                   .slice(0, 2)
@@ -418,13 +431,13 @@ function BatchCard({
 
                 return (
                   <div
-                    key={teacher?.id ?? index}
+                    key={teacher.id}
                     className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2"
                   >
                     <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                      {image ? (
+                      {teacher.image ? (
                         <img
-                          src={image}
+                          src={teacher.image}
                           alt={name}
                           className="size-full object-cover"
                           loading="lazy"

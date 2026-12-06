@@ -1,136 +1,167 @@
 import {
   ExaminationRepository,
-  NewExamination,
-  UpdateExamination,
-} from "../../repositories/academic/examination-repository";
-
-import { ExamCategoryRepository } from "../../repositories/academic/exam-category-repository";
+  type NewExamination,
+  type UpdateExamination,
+} from "@/server/repositories/academic/examination-repository";
+import { ExamCategoryRepository } from "@/server/repositories/academic/exam-category-repository";
+import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class ExaminationService {
-  private readonly examinationRepo: ExaminationRepository;
-  private readonly categoryRepo: ExamCategoryRepository;
+  constructor(
+    private readonly examinationRepo = new ExaminationRepository(),
+    private readonly categoryRepo = new ExamCategoryRepository(),
+  ) {}
 
-  constructor() {
-    this.examinationRepo = new ExaminationRepository();
-    this.categoryRepo = new ExamCategoryRepository();
-  }
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
 
-  // Create examination
-  async createExamination(data: NewExamination) {
-    const category = await this.categoryRepo.findById(data.categoryId);
+    if (pgError?.code === "23505") {
+      const constraint = pgError.constraint ?? "";
+      const detail = pgError.detail ?? "";
 
-    if (!category) {
-      throw new Error("Exam category not found.");
+      if (constraint.includes("slug") || detail.includes("(slug)")) {
+        throw new AppError(
+          "An examination with this slug already exists.",
+          409,
+          "DUPLICATE_SLUG",
+          "slug",
+        );
+      }
+
+      throw new AppError("Examination already exists.", 409, "CONFLICT");
     }
 
-    if (!category.isActive) {
-      throw new Error(
-        "Cannot create an examination under an inactive category.",
+    if (pgError?.code === "23503") {
+      throw new AppError(
+        "The specified exam category does not exist.",
+        400,
+        "INVALID_CATEGORY",
+        "categoryId",
       );
     }
 
-    const existingExam = await this.examinationRepo.findBySlug(data.slug);
-
-    if (existingExam) {
-      throw new Error("An examination with this slug already exists.");
-    }
-
-    return this.examinationRepo.create(data);
+    throw error;
   }
 
-  // get all examinations with category fields
+  private async ensureActiveCategory(categoryId: string) {
+    const category = await this.categoryRepo.findById(categoryId);
+
+    if (!category) {
+      throw new AppError(
+        "Exam category not found.",
+        404,
+        "CATEGORY_NOT_FOUND",
+        "categoryId",
+      );
+    }
+
+    if (!category.isActive) {
+      throw new AppError(
+        "Cannot assign an examination to an inactive category.",
+        400,
+        "INACTIVE_CATEGORY",
+        "categoryId",
+      );
+    }
+  }
+
+  async createExamination(data: NewExamination) {
+    await this.ensureActiveCategory(data.categoryId);
+
+    try {
+      const created = await this.examinationRepo.create(data);
+
+      if (!created) {
+        throw new AppError(
+          "Failed to create examination.",
+          500,
+          "CREATE_FAILED",
+        );
+      }
+
+      return created;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
+  }
+
   async getAllExaminations() {
     return this.examinationRepo.getAllExaminations();
   }
 
-  // Get examination by ID
   async getExaminationById(id: string) {
-    const examination = await this.examinationRepo.findById(id);
+    const exam = await this.examinationRepo.findById(id);
 
-    if (!examination) {
-      throw new Error("Examination not found.");
+    if (!exam) {
+      throw new AppError("Examination not found.", 404, "NOT_FOUND");
     }
 
-    return examination;
+    return exam;
   }
 
-  // Get examination by slug
   async getExaminationBySlug(slug: string) {
-    const examination = await this.examinationRepo.findBySlug(slug);
+    const exam = await this.examinationRepo.findBySlug(slug);
 
-    if (!examination) {
-      throw new Error("Examination not found.");
+    if (!exam) {
+      throw new AppError("Examination not found.", 404, "NOT_FOUND");
     }
 
-    return examination;
+    return exam;
   }
 
-  // Get examinations by category
   async getExaminationsByCategory(categoryId: string) {
     const category = await this.categoryRepo.findById(categoryId);
 
     if (!category) {
-      throw new Error("Exam category not found.");
+      throw new AppError(
+        "Exam category not found.",
+        404,
+        "CATEGORY_NOT_FOUND",
+      );
     }
 
     return this.examinationRepo.findByCategory(categoryId);
   }
 
-  // Update examination
-  async updateExamination(id: string, data: UpdateExamination) {
-    const currentExam = await this.examinationRepo.findById(id);
-
-    if (!currentExam) {
-      throw new Error("Examination not found.");
-    }
-
-    if (data.categoryId && data.categoryId !== currentExam.categoryId) {
-      const category = await this.categoryRepo.findById(data.categoryId);
-
-      if (!category) {
-        throw new Error("The specified exam category does not exist.");
-      }
-
-      if (!category.isActive) {
-        throw new Error("Cannot assign an inactive exam category.");
-      }
-    }
-
-    if (data.slug && data.slug !== currentExam.slug) {
-      const existingExam = await this.examinationRepo.findBySlug(data.slug);
-
-      if (existingExam && existingExam.id !== id) {
-        throw new Error("Another examination is already using this slug.");
-      }
-    }
-
-    const updatedExam = await this.examinationRepo.update(id, data);
-
-    if (!updatedExam) {
-      throw new Error("Failed to update examination.");
-    }
-
-    return updatedExam;
+  async getActiveExaminationsByCategory(categoryId: string) {
+    return this.examinationRepo.findActiveByCategory(categoryId);
   }
 
-  // Deactivate examination instead of permanently deleting it
+  async updateExamination(id: string, data: UpdateExamination) {
+    if (Object.keys(data).length === 0) {
+      throw new AppError(
+        "At least one field is required to update an examination.",
+        400,
+        "EMPTY_UPDATE",
+      );
+    }
+
+    if (data.categoryId) {
+      await this.ensureActiveCategory(data.categoryId);
+    }
+
+    try {
+      const updated = await this.examinationRepo.update(id, data);
+
+      if (!updated) {
+        throw new AppError("Examination not found.", 404, "NOT_FOUND");
+      }
+
+      return updated;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
+  }
+
   async deactivateExamination(id: string) {
-    const examination = await this.examinationRepo.findById(id);
+    const deactivated = await this.examinationRepo.deactivate(id);
 
-    if (!examination) {
-      throw new Error("Examination not found.");
+    if (!deactivated) {
+      throw new AppError("Examination not found.", 404, "NOT_FOUND");
     }
 
-    if (!examination.isActive) {
-      return examination;
-    }
-
-    const result = await this.examinationRepo.deactivate(id);
-
-    if (!result) {
-      throw new Error("Failed to deactivate examination.");
-    }
-
-    return result;
+    return deactivated;
   }
 }

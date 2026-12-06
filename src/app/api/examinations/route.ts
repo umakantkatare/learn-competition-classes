@@ -1,110 +1,90 @@
 import { NextRequest, NextResponse } from "next/server";
-
+import { z } from "zod";
 import { ExaminationService } from "@/server/services/academic/examination-service";
 import { createExaminationSchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const examinationService = new ExaminationService();
+const uuidSchema = z.string().trim().uuid("Invalid category ID.");
 
-// GET: Fetch examinations, optionally filtered by category
+// GET /api/examinations?categoryId=<uuid>&activeOnly=true
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const categoryId = searchParams.get("categoryId");
+    const categoryIdParam = req.nextUrl.searchParams.get("categoryId");
+    const activeOnly = req.nextUrl.searchParams.get("activeOnly") !== "false";
 
-    if (!categoryId) {
+    if (!activeOnly) {
+      const access = await requireAdminOrManager();
+
+      if (!access.authorized) {
+        const message =
+          access.status === 401
+            ? "Authentication required."
+            : "You do not have permission to view inactive examinations.";
+
+        return NextResponse.json(
+          { success: false, message, error: message },
+          { status: access.status },
+        );
+      }
+    }
+
+    if (categoryIdParam) {
+      const categoryId = uuidSchema.parse(categoryIdParam);
+      const examinations = activeOnly
+        ? await examinationService.getActiveExaminationsByCategory(categoryId)
+        : await examinationService.getExaminationsByCategory(categoryId);
+
       return NextResponse.json(
-        {
-          success: false,
-          error: "categoryId query parameter is required",
-        },
-        { status: 400 },
+        { success: true, data: examinations },
+        { status: 200 },
       );
     }
 
-    const examinations =
-      await examinationService.getExaminationsByCategory(categoryId);
+    const allExaminations = await examinationService.getAllExaminations();
+    const data = activeOnly
+      ? allExaminations.filter((exam) => exam.isActive)
+      : allExaminations;
 
-    // Public API: return only active examinations.
-    const activeExaminations = examinations.filter(
-      (examination) => examination.isActive,
-    );
-
-    return NextResponse.json(
-      {
-        success: true,
-        data: activeExaminations,
-      },
-      { status: 200 },
-    );
+    return NextResponse.json({ success: true, data }, { status: 200 });
   } catch (error: unknown) {
-    console.error("GET /api/examinations error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to fetch examinations",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }
 
-// POST: Create an examination
+// POST /api/examinations
 export async function POST(req: NextRequest) {
   try {
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
-      return NextResponse.json({ success: false }, { status: access.status });
-    }
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to create examinations.";
 
-    let body: unknown;
-
-    try {
-      body = await req.json();
-    } catch {
       return NextResponse.json(
-        { success: false, error: "Invalid JSON request body" },
-        { status: 400 },
+        { success: false, message, error: message },
+        { status: access.status },
       );
     }
 
-    const validationResult = createExaminationSchema.safeParse(body);
+    const body: unknown = await req.json();
+    const validatedData = createExaminationSchema.parse(body);
 
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            validationResult.error.issues[0]?.message ??
-            "Invalid examination data",
-        },
-        { status: 400 },
-      );
-    }
-
-    const newExamination = await examinationService.createExamination(
-      validationResult.data,
-    );
+    const newExamination =
+      await examinationService.createExamination(validatedData);
 
     return NextResponse.json(
       {
         success: true,
-        message: "Examination created successfully",
+        message: "Examination created successfully.",
         data: newExamination,
       },
       { status: 201 },
     );
   } catch (error: unknown) {
-    console.error("POST /api/examinations error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to create examination",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }

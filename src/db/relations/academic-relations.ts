@@ -6,11 +6,11 @@ import {
   examCategory,
   examination,
   batch,
-  batchTeachers,
   subject,
   chapter,
   lecture,
   batchSubjects,
+  batchSubjectTeachers,
   batchLectures,
   orders,
   payments,
@@ -27,11 +27,11 @@ export const academicRelations = defineRelations(
     examCategory,
     examination,
     batch,
-    batchTeachers,
     subject,
     chapter,
     lecture,
     batchSubjects,
+    batchSubjectTeachers,
     batchLectures,
     orders,
     payments,
@@ -91,15 +91,14 @@ export const academicRelations = defineRelations(
         to: r.user.id,
       }),
 
-      batchTeachers: r.many.batchTeachers({
+      batchSubjectTeachers: r.many.batchSubjectTeachers({
         from: r.teacherProfiles.id,
-        to: r.batchTeachers.teacherId,
+        to: r.batchSubjectTeachers.teacherId,
       }),
 
-      // Direct Many-to-Many access to batches
       batches: r.many.batch({
-        from: r.teacherProfiles.id.through(r.batchTeachers.teacherId),
-        to: r.batch.id.through(r.batchTeachers.batchId),
+        from: r.teacherProfiles.id.through(r.batchSubjectTeachers.teacherId),
+        to: r.batch.id.through(r.batchSubjectTeachers.batchId),
       }),
 
       lectures: r.many.lecture({
@@ -149,16 +148,14 @@ export const academicRelations = defineRelations(
         to: r.user.id,
       }),
 
-      // Direct Many-to-Many access to teacher profiles
       teachers: r.many.teacherProfiles({
-        from: r.batch.id.through(r.batchTeachers.batchId),
-        to: r.teacherProfiles.id.through(r.batchTeachers.teacherId),
+        from: r.batch.id.through(r.batchSubjectTeachers.batchId),
+        to: r.teacherProfiles.id.through(r.batchSubjectTeachers.teacherId),
       }),
 
-      // Junction table access
-      batchTeachers: r.many.batchTeachers({
+      batchSubjectTeachers: r.many.batchSubjectTeachers({
         from: r.batch.id,
-        to: r.batchTeachers.batchId,
+        to: r.batchSubjectTeachers.batchId,
       }),
 
       batchSubjects: r.many.batchSubjects({
@@ -182,16 +179,34 @@ export const academicRelations = defineRelations(
       }),
     },
 
-    // BATCH TEACHERS (JUNCTION)
-    batchTeachers: {
+    // BATCH SUBJECT TEACHERS (JUNCTION)
+    batchSubjectTeachers: {
       batch: r.one.batch({
-        from: r.batchTeachers.batchId,
+        from: r.batchSubjectTeachers.batchId,
         to: r.batch.id,
       }),
 
+      subject: r.one.subject({
+        from: r.batchSubjectTeachers.subjectId,
+        to: r.subject.id,
+      }),
+
       teacher: r.one.teacherProfiles({
-        from: r.batchTeachers.teacherId,
+        from: r.batchSubjectTeachers.teacherId,
         to: r.teacherProfiles.id,
+      }),
+    },
+
+    // BATCH SUBJECTS (JUNCTION)
+    batchSubjects: {
+      batch: r.one.batch({
+        from: r.batchSubjects.batchId,
+        to: r.batch.id,
+      }),
+
+      subject: r.one.subject({
+        from: r.batchSubjects.subjectId,
+        to: r.subject.id,
       }),
     },
 

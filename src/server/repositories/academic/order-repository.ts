@@ -1,33 +1,27 @@
-
 import { db } from "@/db";
-import { orders } from "@/db/schema/academic-schema";
-import { eq, desc } from "drizzle-orm";
+import { batch, orders } from "@/db/schema/academic-schema";
+import { and, desc, eq } from "drizzle-orm";
 
 export type Order = typeof orders.$inferSelect;
 export type NewOrder = typeof orders.$inferInsert;
-
 export type UpdateOrder = Partial<
-  Omit<NewOrder, "id">
+  Omit<NewOrder, "id" | "userId" | "batchId" | "createdAt">
 >;
 
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
+
 export class OrderRepository {
-  // Create order
-  async create(data: NewOrder): Promise<Order> {
-    const [result] = await db
-      .insert(orders)
-      .values(data)
-      .returning();
-
-    if (!result) {
-      throw new Error("Failed to create order");
-    }
-
+  async create(data: NewOrder, executor: DbExecutor = db): Promise<Order> {
+    const [result] = await executor.insert(orders).values(data).returning();
     return result;
   }
 
-  // Find order by internal ID
-  async findById(id: string): Promise<Order | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Order | undefined> {
+    const [result] = await executor
       .select()
       .from(orders)
       .where(eq(orders.id, id))
@@ -36,20 +30,36 @@ export class OrderRepository {
     return result;
   }
 
-  // Find all orders for a user
-  async findByUserId(userId: string): Promise<Order[]> {
-    return db
-      .select()
+  // User ke saare orders + batch details (1 query, zero N+1)
+  async findByUserId(userId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        id: orders.id,
+        userId: orders.userId,
+        batchId: orders.batchId,
+        amount: orders.amount,
+        status: orders.status,
+        razorpayOrderId: orders.razorpayOrderId,
+        createdAt: orders.createdAt,
+        updatedAt: orders.updatedAt,
+        batch: {
+          id: batch.id,
+          title: batch.title,
+          slug: batch.slug,
+          thumbnail: batch.thumbnail,
+        },
+      })
       .from(orders)
+      .innerJoin(batch, eq(orders.batchId, batch.id))
       .where(eq(orders.userId, userId))
       .orderBy(desc(orders.createdAt));
   }
 
-  // Find order by Razorpay order ID
   async findByRazorpayOrderId(
     razorpayOrderId: string,
+    executor: DbExecutor = db,
   ): Promise<Order | undefined> {
-    const [result] = await db
+    const [result] = await executor
       .select()
       .from(orders)
       .where(eq(orders.razorpayOrderId, razorpayOrderId))
@@ -58,16 +68,12 @@ export class OrderRepository {
     return result;
   }
 
-  // Update order
   async update(
     id: string,
     data: UpdateOrder,
+    executor: DbExecutor = db,
   ): Promise<Order | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update an order");
-    }
-
-    const [result] = await db
+    const [result] = await executor
       .update(orders)
       .set(data)
       .where(eq(orders.id, id))
@@ -75,4 +81,21 @@ export class OrderRepository {
 
     return result;
   }
+
+  // Atomic conditional update: sirf tab update hoga jab status PENDING ho
+  async updateStatusIfPending(
+    id: string,
+    status: Order["status"],
+    executor: DbExecutor = db,
+  ): Promise<Order | undefined> {
+    const [result] = await executor
+      .update(orders)
+      .set({ status })
+      .where(and(eq(orders.id, id), eq(orders.status, "PENDING")))
+      .returning();
+
+    return result;
+  }
 }
+
+export const orderRepository = new OrderRepository();

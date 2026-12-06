@@ -2,7 +2,6 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-
 import {
   createBatchAction,
   getAllBatchesAction,
@@ -13,65 +12,31 @@ import {
   toggleBatchPublishStatusAction,
   deleteBatchAction,
 } from "@/actions/academic/batch-actions";
+import { ActionError, unwrapActionResult } from "@/helper/errors/action-error";
 
 // -----------------------------------------------------------------------------
-// Types
+// Inferred Types
 // -----------------------------------------------------------------------------
 
-export interface BatchTeacher {
-  batchId: string;
-  teacherId: string;
-  teacher: {
-    id: string;
-    userId: string;
-    subject: string;
-    experienceYears: number;
-    qualification: string;
-    bio: string;
-    user: {
-      id: string;
-      name: string;
-      email: string;
-      image: string | null;
-    };
-  };
-}
+export type CreateBatchInput = Parameters<typeof createBatchAction>[0];
+export type UpdateBatchInput = Parameters<typeof updateBatchAction>[1];
 
-export interface Batch {
-  id: string;
-  examinationId: string;
-  createdBy: string;
-
-  title: string;
-  slug: string;
-  description: string;
-  features: string[];
-
-  // ImageKit media
-  thumbnail: string | null;
-  thumbnailFileId: string | null;
-
-  previewVideo: string | null;
-  previewVideoFileId: string | null;
-
-  originalPrice: string;
-  discountPrice: string;
-  isFree: boolean;
-
-  startDate: string;
-  expiryDate: string | null;
-  validityMonths: number | null;
-
-  medium: "ENGLISH" | "HINDI" | "HINGLISH";
-  status: "UPCOMING" | "ONGOING" | "COMPLETED";
-
-  isPublished: boolean;
-
-  createdAt: string;
-  updatedAt: string;
-
-  teachers: BatchTeacher[];
-}
+export type AdminBatchesData = NonNullable<
+  Awaited<ReturnType<typeof getAllBatchesAction>>["data"]
+>;
+export type Batch = AdminBatchesData[number];
+export type PublishedBatchesData = NonNullable<
+  Awaited<ReturnType<typeof getAllPublishedBatchesAction>>["data"]
+>;
+export type ExaminationBatchesData = NonNullable<
+  Awaited<ReturnType<typeof getBatchesByExaminationAction>>["data"]
+>;
+export type BatchDetailData = NonNullable<
+  Awaited<ReturnType<typeof getBatchBySlugAction>>["data"]
+>;
+export type MutatedBatchData = NonNullable<
+  Awaited<ReturnType<typeof createBatchAction>>["data"]
+>;
 
 // -----------------------------------------------------------------------------
 // Query Keys
@@ -79,149 +44,89 @@ export interface Batch {
 
 export const batchKeys = {
   all: ["batches"] as const,
-
   lists: () => [...batchKeys.all, "list"] as const,
-
   adminList: () => [...batchKeys.lists(), "admin"] as const,
-
   publishedList: () => [...batchKeys.lists(), "published"] as const,
-
   byExamination: (examinationId: string) =>
     [...batchKeys.lists(), "examination", examinationId] as const,
-
   details: () => [...batchKeys.all, "detail"] as const,
-
   detailBySlug: (slug: string) =>
     [...batchKeys.details(), "slug", slug] as const,
 };
 
 // -----------------------------------------------------------------------------
-// Helpers
-// -----------------------------------------------------------------------------
-
-type ActionResponse<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
-
-function getActionData<T>(
-  response: ActionResponse,
-  fallbackMessage: string,
-): T {
-  if (!response.success) {
-    throw new Error(response.error || fallbackMessage);
-  }
-
-  if (response.data === undefined) {
-    throw new Error("The server returned an empty response.");
-  }
-
-  return response.data as T;
-}
-
-function handleMutationResponse(
-  response: ActionResponse,
-  successMessage: string,
-  errorMessage: string,
-): boolean {
-  if (!response.success) {
-    toast.error(response.error || errorMessage);
-    return false;
-  }
-
-  toast.success(response.message || successMessage);
-  return true;
-}
-
-// -----------------------------------------------------------------------------
 // Query Hooks
 // -----------------------------------------------------------------------------
 
-/**
- * Fetch all batches for admin/manager.
- */
+// Fetch all batches (Admin / Manager)
 export function useGetBatches() {
-  return useQuery({
+  return useQuery<AdminBatchesData, ActionError>({
     queryKey: batchKeys.adminList(),
-
     queryFn: async () => {
-      const response = await getAllBatchesAction();
-
-      return getActionData<Batch[]>(response, "Failed to fetch batches.");
+      const result = await getAllBatchesAction();
+      return unwrapActionResult(result, "Failed to fetch batches.");
     },
+    staleTime: 60_000,
   });
 }
 
-/**
- * Alias for fetching all admin batches.
- * Uses the same query key to avoid duplicate cache entries.
- */
+// Alias sharing the same cache key
 export function useGetAllBatches() {
   return useGetBatches();
 }
 
-/**
- * Fetch all published batches.
- */
+// Fetch all published batches (Public / Student)
 export function useGetPublishedBatches() {
-  return useQuery({
+  return useQuery<PublishedBatchesData, ActionError>({
     queryKey: batchKeys.publishedList(),
-
     queryFn: async () => {
-      const response = await getAllPublishedBatchesAction();
-
-      return getActionData<Batch[]>(
-        response,
-        "Failed to fetch published batches.",
-      );
+      const result = await getAllPublishedBatchesAction();
+      return unwrapActionResult(result, "Failed to fetch published batches.");
     },
+    staleTime: 60_000,
   });
 }
 
-/**
- * Fetch batches belonging to a specific examination.
- */
+// Fetch batches belonging to a specific examination (Admin / Manager)
 export function useGetBatchesByExamination(examinationId?: string) {
-  return useQuery({
+  return useQuery<ExaminationBatchesData, ActionError>({
     queryKey: batchKeys.byExamination(examinationId ?? ""),
-
     queryFn: async () => {
       if (!examinationId) {
-        throw new Error("Examination ID is required.");
+        throw new ActionError("Examination ID is required.", {
+          code: "INVALID_INPUT",
+          status: 400,
+        });
       }
 
-      const response = await getBatchesByExaminationAction(examinationId);
-
-      return getActionData<Batch[]>(
-        response,
+      const result = await getBatchesByExaminationAction(examinationId);
+      return unwrapActionResult(
+        result,
         "Failed to fetch examination batches.",
       );
     },
-
     enabled: Boolean(examinationId),
+    staleTime: 60_000,
   });
 }
 
-/**
- * Fetch a published batch using its slug.
- */
+// Fetch a batch by slug (Public: published only; Admin / Manager: any)
 export function useGetBatchBySlug(slug?: string) {
-  return useQuery({
+  return useQuery<BatchDetailData, ActionError>({
     queryKey: batchKeys.detailBySlug(slug ?? ""),
-
     queryFn: async () => {
       if (!slug) {
-        throw new Error("Batch slug is required.");
+        throw new ActionError("Batch slug is required.", {
+          code: "INVALID_INPUT",
+          status: 400,
+        });
       }
 
-      const response = await getBatchBySlugAction(slug);
-
-      return getActionData<Batch>(response, "Failed to fetch batch.");
+      const result = await getBatchBySlugAction(slug);
+      return unwrapActionResult(result, "Failed to fetch batch.");
     },
-
     enabled: Boolean(slug),
+    staleTime: 60_000,
   });
 }
 
@@ -229,125 +134,90 @@ export function useGetBatchBySlug(slug?: string) {
 // Mutation Hooks
 // -----------------------------------------------------------------------------
 
-/**
- * Create a new batch.
- */
+// Create a new batch
 export function useCreateBatch() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: createBatchAction,
-
-    onSuccess: (response) => {
-      const success = handleMutationResponse(
-        response,
-        "Batch created successfully.",
-        "Failed to create batch.",
-      );
-
-      if (!success) return;
-
-      queryClient.invalidateQueries({
-        queryKey: batchKeys.all,
-      });
+  return useMutation<MutatedBatchData, ActionError, CreateBatchInput>({
+    mutationFn: async (formData) => {
+      const result = await createBatchAction(formData);
+      return unwrapActionResult(result, "Failed to create batch.");
     },
-
-    onError: (error: Error) => {
-      toast.error(error.message || "Something went wrong.");
+    onSuccess: async () => {
+      toast.success("Batch created successfully.");
+      await queryClient.invalidateQueries({ queryKey: batchKeys.all });
+    },
+    onError: (error) => {
+      toast.error(error.message || "Failed to create batch.");
     },
   });
 }
 
-/**
- * Update an existing batch.
- */
+// Update an existing batch
 export function useUpdateBatch() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: ({
-      id,
-      formData,
-    }: {
-      id: string;
-      formData: Parameters<typeof updateBatchAction>[1];
-    }) => updateBatchAction(id, formData),
-
-    onSuccess: (response) => {
-      const success = handleMutationResponse(
-        response,
-        "Batch updated successfully.",
-        "Failed to update batch.",
-      );
-
-      if (!success) return;
-
-      queryClient.invalidateQueries({
-        queryKey: batchKeys.all,
-      });
+  return useMutation<
+    MutatedBatchData,
+    ActionError,
+    { id: string; formData: UpdateBatchInput }
+  >({
+    mutationFn: async ({ id, formData }) => {
+      const result = await updateBatchAction(id, formData);
+      return unwrapActionResult(result, "Failed to update batch.");
     },
-
-    onError: (error: Error) => {
-      toast.error(error.message || "Something went wrong.");
+    onSuccess: async () => {
+      toast.success("Batch updated successfully.");
+      await queryClient.invalidateQueries({ queryKey: batchKeys.all });
+    },
+    onError: (error) => {
+      toast.error(error.message || "Failed to update batch.");
     },
   });
 }
 
-/**
- * Publish or unpublish a batch.
- */
+// Publish or unpublish a batch
 export function useToggleBatchPublishStatus() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: ({ id, isPublished }: { id: string; isPublished: boolean }) =>
-      toggleBatchPublishStatusAction(id, isPublished),
-
-    onSuccess: (response) => {
-      const success = handleMutationResponse(
-        response,
-        "Batch status updated successfully.",
-        "Failed to update batch status.",
-      );
-
-      if (!success) return;
-
-      queryClient.invalidateQueries({
-        queryKey: batchKeys.all,
-      });
+  return useMutation<
+    MutatedBatchData,
+    ActionError,
+    { id: string; isPublished: boolean }
+  >({
+    mutationFn: async ({ id, isPublished }) => {
+      const result = await toggleBatchPublishStatusAction(id, isPublished);
+      return unwrapActionResult(result, "Failed to update batch status.");
     },
-
-    onError: (error: Error) => {
-      toast.error(error.message || "Something went wrong.");
+    onSuccess: async (_data, { isPublished }) => {
+      toast.success(
+        isPublished
+          ? "Batch published successfully."
+          : "Batch unpublished successfully.",
+      );
+      await queryClient.invalidateQueries({ queryKey: batchKeys.all });
+    },
+    onError: (error) => {
+      toast.error(error.message || "Failed to update batch status.");
     },
   });
 }
 
-/**
- * Delete (soft-unpublish) a batch.
- */
+// Soft-delete (unpublish) a batch
 export function useDeleteBatch() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: deleteBatchAction,
-
-    onSuccess: (response) => {
-      const success = handleMutationResponse(
-        response,
-        "Batch unpublished successfully.",
-        "Failed to unpublish batch.",
-      );
-
-      if (!success) return;
-
-      queryClient.invalidateQueries({
-        queryKey: batchKeys.all,
-      });
+  return useMutation<MutatedBatchData, ActionError, string>({
+    mutationFn: async (id) => {
+      const result = await deleteBatchAction(id);
+      return unwrapActionResult(result, "Failed to unpublish batch.");
     },
-
-    onError: (error: Error) => {
-      toast.error(error.message || "Something went wrong.");
+    onSuccess: async () => {
+      toast.success("Batch unpublished successfully.");
+      await queryClient.invalidateQueries({ queryKey: batchKeys.all });
+    },
+    onError: (error) => {
+      toast.error(error.message || "Failed to unpublish batch.");
     },
   });
 }

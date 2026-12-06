@@ -1,90 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
-
+import { z } from "zod";
 import { SubjectService } from "@/server/services/academic/subject-service";
 import { createSubjectSchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const subjectService = new SubjectService();
+const uuidSchema = z.string().trim().uuid("Invalid batch ID.");
 
-// GET: Fetch subjects, optionally filtered by batchId
+// GET /api/subjects?batchId=<uuid>
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const batchId = searchParams.get("batchId");
+    const batchIdParam = req.nextUrl.searchParams.get("batchId")?.trim();
 
-    const subjects = batchId
-      ? await subjectService.getSubjectsByBatchId(batchId)
+    const subjects = batchIdParam
+      ? await subjectService.getSubjectsByBatchId(uuidSchema.parse(batchIdParam))
       : await subjectService.getAllSubjects();
 
     return NextResponse.json(
-      {
-        success: true,
-        data: subjects,
-      },
-      { status: 200 },
+      { success: true, data: subjects },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error: unknown) {
-    console.error("GET /api/subjects error:", error);
-    if (error instanceof Error && error.message === "Batch ID is required.") {
-      return NextResponse.json(
-        { success: false, error: error.message },
-        { status: 400 },
-      );
-    }
-
-    return NextResponse.json(
-      { success: false, error: "Failed to fetch subjects." },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }
 
-// POST: Create a subject for a specific batch
+// POST /api/subjects
 export async function POST(req: NextRequest) {
   try {
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to create subjects.";
+
       return NextResponse.json(
-        {
-          success: false,
-          error: "You are not authorized to perform this action.",
-        },
+        { success: false, message, error: message },
         { status: access.status },
       );
     }
 
-    let body: unknown;
+    const body: unknown = await req.json();
+    const validatedData = createSubjectSchema.parse(body);
 
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Invalid JSON request body.",
-        },
-        { status: 400 },
-      );
-    }
-
-    const validationResult = createSubjectSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            validationResult.error.issues[0]?.message ??
-            "Invalid subject data.",
-        },
-        { status: 400 },
-      );
-    }
-
-    const newSubject = await subjectService.createSubject(
-      validationResult.data,
-    );
+    const newSubject = await subjectService.createSubject(validatedData);
 
     return NextResponse.json(
       {
@@ -92,17 +54,9 @@ export async function POST(req: NextRequest) {
         message: "Subject created successfully.",
         data: newSubject,
       },
-      { status: 201 },
+      { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error: unknown) {
-    console.error("POST /api/subjects error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to create subject.",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }

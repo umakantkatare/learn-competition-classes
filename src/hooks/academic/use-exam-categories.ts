@@ -6,67 +6,51 @@ import {
   createExamCategoryAction,
   updateExamCategoryAction,
   deactivateExamCategoryAction,
+  type ExamCategoryPayload,
 } from "@/actions/academic/exam-category-actions";
+import type { ExamCategory } from "@/server/repositories/academic/exam-category-repository";
+import { ActionError, unwrapActionResult } from "@/helper/errors/action-error";
 
-import type { ExamCategory } from "@/types/exam-category";
+export type { ExamCategoryPayload };
 
-// Types
-
-export type ExamCategoryPayload = {
-  name: string;
-  slug: string;
-  isActive: boolean;
-  logo: string | null;
-  logoFileId: string | null;
-};
-
+// --------------------------------------------------
 // Query Keys
+// --------------------------------------------------
 
 export const examCategoryKeys = {
   all: ["examCategories"] as const,
-
   lists: () => [...examCategoryKeys.all, "list"] as const,
-
   list: (onlyActive: boolean) =>
     [...examCategoryKeys.lists(), { onlyActive }] as const,
 };
 
+// --------------------------------------------------
 // GET: Exam Categories
+// --------------------------------------------------
 
 export function useGetExamCategories(onlyActive = false) {
-  return useQuery<ExamCategory[]>({
+  return useQuery<ExamCategory[], ActionError>({
     queryKey: examCategoryKeys.list(onlyActive),
-
-    queryFn: async (): Promise<ExamCategory[]> => {
+    queryFn: async () => {
       const result = await getExamCategoriesAction(onlyActive);
-
-      if (!result.success) {
-        throw new Error(result.error || "Failed to fetch exam categories.");
-      }
-
-      return result.data as ExamCategory[];
+      return unwrapActionResult(result, "Failed to fetch exam categories.");
     },
-
     staleTime: 60_000,
   });
 }
 
+// --------------------------------------------------
 // CREATE: Exam Category
+// --------------------------------------------------
 
 export function useCreateExamCategory() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async (payload: ExamCategoryPayload) => {
+  return useMutation<ExamCategory, ActionError, ExamCategoryPayload>({
+    mutationFn: async (payload) => {
       const result = await createExamCategoryAction(payload);
-
-      if (!result.success) {
-        throw new Error(result.error || "Failed to create exam category.");
-      }
-
-      return result.data;
+      return unwrapActionResult(result, "Failed to create exam category.");
     },
-
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: examCategoryKeys.all,
@@ -75,28 +59,22 @@ export function useCreateExamCategory() {
   });
 }
 
+// --------------------------------------------------
 // UPDATE: Exam Category
+// --------------------------------------------------
 
 export function useUpdateExamCategory() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async ({
-      id,
-      data,
-    }: {
-      id: string;
-      data: ExamCategoryPayload;
-    }) => {
+  return useMutation<
+    ExamCategory,
+    ActionError,
+    { id: string; data: Partial<ExamCategoryPayload> }
+  >({
+    mutationFn: async ({ id, data }) => {
       const result = await updateExamCategoryAction(id, data);
-
-      if (!result.success) {
-        throw new Error(result.error || "Failed to update exam category.");
-      }
-
-      return result.data;
+      return unwrapActionResult(result, "Failed to update exam category.");
     },
-
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: examCategoryKeys.all,
@@ -105,22 +83,18 @@ export function useUpdateExamCategory() {
   });
 }
 
+// --------------------------------------------------
 // DEACTIVATE: Exam Category
+// --------------------------------------------------
 
 export function useDeactivateExamCategory() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async (id: string) => {
+  return useMutation<ExamCategory, ActionError, string>({
+    mutationFn: async (id) => {
       const result = await deactivateExamCategoryAction(id);
-
-      if (!result.success) {
-        throw new Error(result.error || "Failed to deactivate exam category.");
-      }
-
-      return result.data;
+      return unwrapActionResult(result, "Failed to deactivate exam category.");
     },
-
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: examCategoryKeys.all,

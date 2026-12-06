@@ -1,77 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchService } from "@/server/services/academic/batch-service";
 import { createBatchSchema } from "@/validations/academic/batch-validation";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const batchService = new BatchService();
+const uuidSchema = z.string().trim().uuid("Invalid examination ID.");
 
-function getErrorResponse(error: unknown) {
-  const message =
-    error instanceof Error ? error.message : "An unexpected error occurred.";
-
-  const normalizedMessage = message.toLowerCase();
-
-  if (
-    normalizedMessage.includes("not found") ||
-    normalizedMessage.includes("does not exist")
-  ) {
-    return {
-      status: 404,
-      message,
-    };
-  }
-
-  if (
-    normalizedMessage.includes("already exists") ||
-    normalizedMessage.includes("already using") ||
-    normalizedMessage.includes("already assigned")
-  ) {
-    return {
-      status: 409,
-      message,
-    };
-  }
-
-  // Business validation errors
-  if (
-    normalizedMessage.includes("cannot") ||
-    normalizedMessage.includes("must") ||
-    normalizedMessage.includes("invalid") ||
-    normalizedMessage.includes("greater than") ||
-    normalizedMessage.includes("required")
-  ) {
-    return {
-      status: 400,
-      message,
-    };
-  }
-
-  // Unexpected server error
-  return {
-    status: 500,
-    message: "An unexpected error occurred.",
-  };
-}
-
-// ---------------------------------------------
-// GET: Fetch Published Batches By Examination
-// ---------------------------------------------
-
+// GET /api/batches?examinationId=<uuid>&publishedOnly=true
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
+    const examinationIdParam = req.nextUrl.searchParams
+      .get("examinationId")
+      ?.trim();
+    const publishedOnly =
+      req.nextUrl.searchParams.get("publishedOnly") !== "false";
 
-    const examinationId = searchParams.get("examinationId")?.trim();
+    if (!publishedOnly) {
+      const access = await requireAdminOrManager();
+
+      if (!access.authorized) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: access.error,
+            message: access.message,
+          },
+          { status: access.status },
+        );
+      }
+    }
 
     let batches;
 
-    if (examinationId) {
+    if (examinationIdParam) {
+      const examinationId = uuidSchema.parse(examinationIdParam);
       const examinationBatches =
         await batchService.getBatchesByExamination(examinationId);
 
-      batches = examinationBatches.filter((batch) => batch.isPublished);
+      batches = publishedOnly
+        ? examinationBatches.filter((b) => b.isPublished)
+        : examinationBatches;
     } else {
-      batches = await batchService.getAllPublishedBatches();
+      batches = publishedOnly
+        ? await batchService.getAllPublishedBatches()
+        : await batchService.getAllBatches();
     }
 
     return NextResponse.json(
@@ -82,28 +57,17 @@ export async function GET(req: NextRequest) {
       },
       {
         status: 200,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: { "Cache-Control": "no-store" },
       },
     );
   } catch (error: unknown) {
-    console.error("GET /api/academic/batches error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          error instanceof Error ? error.message : "Failed to fetch batches.",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }
 
+// POST /api/batches
 export async function POST(req: NextRequest) {
   try {
-    // 1. Authorization
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
@@ -117,52 +81,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Parse JSON
-    let body: unknown;
-
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Invalid JSON request body.",
-        },
-        { status: 400 },
-      );
-    }
-
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Request body must be a JSON object.",
-        },
-        { status: 400 },
-      );
-    }
-
-    const validationResult = createBatchSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            validationResult.error.issues[0]?.message ?? "Invalid batch data.",
-          issues: validationResult.error.issues.map((issue) => ({
-            field: issue.path.join("."),
-            message: issue.message,
-          })),
-        },
-        { status: 400 },
-      );
-    }
+    const body: unknown = await req.json();
+    const validatedData = createBatchSchema.parse(body);
 
     const newBatch = await batchService.createBatch(
-      validationResult.data,
+      validatedData,
       access.user.id,
     );
+
+    revalidatePath("/admin/batches");
+    revalidatePath("/manager/batches");
 
     return NextResponse.json(
       {
@@ -172,22 +100,10 @@ export async function POST(req: NextRequest) {
       },
       {
         status: 201,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: { "Cache-Control": "no-store" },
       },
     );
   } catch (error: unknown) {
-    console.error("POST /api/batches error:", error);
-
-    const { status, message } = getErrorResponse(error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: message,
-      },
-      { status },
-    );
+    return handleApiError(error);
   }
 }

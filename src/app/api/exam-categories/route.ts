@@ -1,54 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
-
 import { ExamCategoryService } from "@/server/services/academic/exam-category-service";
 import { createExamCategorySchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const examCategoryService = new ExamCategoryService();
 
 // GET /api/exam-categories?activeOnly=true
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const activeOnly = searchParams.get("activeOnly") !== "false";
+    const activeOnly = req.nextUrl.searchParams.get("activeOnly") !== "false";
 
-    // Public endpoint: only active categories.
-    // If activeOnly=false is requested, require admin/manager.
     if (!activeOnly) {
       const access = await requireAdminOrManager();
 
       if (!access.authorized) {
+        const message =
+          access.status === 401
+            ? "Authentication required."
+            : "You do not have permission to view inactive categories.";
+
         return NextResponse.json(
-          {
-            success: false,
-            error:
-              access.status === 401
-                ? "Authentication required."
-                : "You do not have permission to view inactive categories.",
-          },
+          { success: false, message, error: message },
           { status: access.status },
         );
       }
     }
 
-    // Keep active-only behavior until the service's all-category
-    // method is confirmed.
-    const categories = await examCategoryService.getActiveCategories();
+    const categories = activeOnly
+      ? await examCategoryService.getActiveCategories()
+      : await examCategoryService.getAllCategories();
 
     return NextResponse.json(
       { success: true, data: categories },
       { status: 200 },
     );
   } catch (error: unknown) {
-    console.error("GET exam categories failed:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to fetch exam categories.",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }
 
@@ -56,37 +44,23 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const access = await requireAdminOrManager();
-    console.log("access-role", access);
 
     if (!access.authorized) {
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to create exam categories.";
+
       return NextResponse.json(
-        {
-          success: false,
-          error:
-            access.status === 401
-              ? "Authentication required."
-              : "You do not have permission to create exam categories.",
-        },
+        { success: false, message, error: message },
         { status: access.status },
       );
     }
 
     const body: unknown = await req.json();
-    const validationResult = createExamCategorySchema.safeParse(body);
+    const validatedData = createExamCategorySchema.parse(body);
 
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: validationResult.error.issues[0]?.message ?? "Invalid input.",
-        },
-        { status: 400 },
-      );
-    }
-
-    const newCategory = await examCategoryService.createCategory(
-      validationResult.data,
-    );
+    const newCategory = await examCategoryService.createCategory(validatedData);
 
     return NextResponse.json(
       {
@@ -97,21 +71,6 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     );
   } catch (error: unknown) {
-    if (error instanceof SyntaxError) {
-      return NextResponse.json(
-        { success: false, error: "Invalid JSON body." },
-        { status: 400 },
-      );
-    }
-
-    console.error("POST exam category failed:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to create exam category.",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }

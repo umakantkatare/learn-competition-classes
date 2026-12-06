@@ -4,7 +4,7 @@ import { batchMediumEnum, batchStatusEnum } from "@/db/schema/academic-enums";
 export const batchMediumSchema = z.enum(batchMediumEnum.enumValues);
 export const batchStatusSchema = z.enum(batchStatusEnum.enumValues);
 
-export const idSchema = z.string().trim().min(1, "ID is required");
+export const idSchema = z.string().trim().uuid("Invalid ID");
 
 export const slugSchema = z
   .string()
@@ -51,6 +51,8 @@ function isValidStartDate(date: Date): boolean {
   return formatIndiaDate(date) >= getTodayInIndia();
 }
 
+const requiredUrlSchema = z.string().trim().url("Must be a valid URL");
+
 const optionalUrlSchema = z.preprocess(
   (value) => (value === "" ? null : value),
   z.string().trim().url("Must be a valid URL").nullable().optional(),
@@ -81,24 +83,35 @@ export const batchFeaturesSchema = z
       .min(1, "Feature cannot be empty")
       .max(150, "Feature must not exceed 150 characters"),
   )
-  .default([])
   .refine(
     (features) => new Set(features).size === features.length,
     "Duplicate features are not allowed",
   );
 
-const baseBatchSchema = z.object({
+export const batchSubjectAssignmentSchema = z
+  .object({
+    subjectId: idSchema,
+    sortOrder: z.coerce.number().int().min(1).default(1),
+    teacherIds: z
+      .array(idSchema)
+      .default([])
+      .refine(
+        (ids) => new Set(ids).size === ids.length,
+        "Duplicate teachers are not allowed for the same subject",
+      ),
+  })
+  .strict();
+
+export const batchSubjectsListSchema = z
+  .array(batchSubjectAssignmentSchema)
+  .refine(
+    (items) => new Set(items.map((i) => i.subjectId)).size === items.length,
+    "Duplicate subjects are not allowed in a batch",
+  );
+
+// Base object bina .default() ke (updateBatchSchema ke liye safe)
+const baseBatchFields = z.object({
   examinationId: idSchema,
-
-  teacherIds: z
-    .array(idSchema)
-    .default([])
-    .refine(
-      (ids) => new Set(ids).size === ids.length,
-      "Duplicate teachers are not allowed",
-    ),
-
-  createdBy: idSchema,
 
   title: z
     .string()
@@ -115,7 +128,9 @@ const baseBatchSchema = z.object({
 
   features: batchFeaturesSchema,
 
-  thumbnail: optionalUrlSchema,
+  subjects: batchSubjectsListSchema,
+
+  thumbnail: requiredUrlSchema,
   thumbnailFileId: z.string().trim().nullable().optional(),
 
   previewVideo: optionalUrlSchema,
@@ -124,37 +139,58 @@ const baseBatchSchema = z.object({
   originalPrice: decimalSchema,
   discountPrice: decimalSchema,
 
-  isFree: z.boolean().default(false),
+  isFree: z.boolean(),
 
   startDate: requiredDateSchema,
   expiryDate: optionalDateSchema,
   validityMonths: optionalValiditySchema,
 
-  medium: batchMediumSchema.default("HINGLISH"),
-  status: batchStatusSchema.default("UPCOMING"),
+  medium: batchMediumSchema,
+  status: batchStatusSchema,
 
-  isPublished: z.boolean().default(false),
+  isPublished: z.boolean(),
 });
+
+// Create & Form ke liye defaults applied
+const batchFormBaseSchema = baseBatchFields
+  .extend({
+    features: batchFeaturesSchema.default([]),
+    subjects: batchSubjectsListSchema.default([]),
+    isFree: z.boolean().default(false),
+    medium: batchMediumSchema.default("HINGLISH"),
+    status: batchStatusSchema.default("UPCOMING"),
+    isPublished: z.boolean().default(false),
+  })
+  .strict();
 
 function validateBatchPricing(data: {
   isFree?: boolean;
   originalPrice?: string;
   discountPrice?: string;
-}): boolean {
+}): { valid: boolean; message?: string } {
   const { isFree, originalPrice, discountPrice } = data;
 
-  if (originalPrice === undefined || discountPrice === undefined) {
-    return true;
+  if (
+    isFree === true &&
+    discountPrice !== undefined &&
+    Number(discountPrice) !== 0
+  ) {
+    return {
+      valid: false,
+      message: "Free batch must have zero discount price",
+    };
   }
 
-  const original = Number(originalPrice);
-  const discount = Number(discountPrice);
-
-  if (isFree === true) {
-    return original === 0 && discount === 0;
+  if (originalPrice !== undefined && discountPrice !== undefined) {
+    if (Number(discountPrice) > Number(originalPrice)) {
+      return {
+        valid: false,
+        message: "Discount price cannot be greater than original price",
+      };
+    }
   }
 
-  return discount <= original;
+  return { valid: true };
 }
 
 function validateBatchSchedule(data: {
@@ -170,10 +206,6 @@ function validateBatchSchedule(data: {
   return hasExpiryDate !== hasValidityMonths;
 }
 
-const batchFormBaseSchema = baseBatchSchema.omit({
-  createdBy: true,
-});
-
 function validateBatchFields(
   data: {
     isFree?: boolean;
@@ -188,13 +220,11 @@ function validateBatchFields(
     validateSchedule: boolean;
   },
 ) {
-  if (!validateBatchPricing(data)) {
+  const pricing = validateBatchPricing(data);
+  if (!pricing.valid) {
     ctx.addIssue({
       code: "custom",
-      message:
-        data.isFree === true
-          ? "Free batch must have zero original and discount prices"
-          : "Discount price cannot be greater than original price",
+      message: pricing.message!,
       path: ["discountPrice"],
     });
   }
@@ -232,8 +262,9 @@ export const createBatchSchema = batchFormBaseSchema.superRefine(
   },
 );
 
-export const updateBatchSchema = batchFormBaseSchema
+export const updateBatchSchema = baseBatchFields
   .partial()
+  .strict()
   .superRefine((data, ctx) => {
     const hasScheduleField =
       data.expiryDate !== undefined || data.validityMonths !== undefined;

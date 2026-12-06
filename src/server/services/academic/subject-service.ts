@@ -3,118 +3,127 @@ import {
   type NewSubject,
   type UpdateSubject,
 } from "@/server/repositories/academic/subject-repository";
+import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class SubjectService {
-  private readonly subjectRepo: SubjectRepository;
+  constructor(private readonly subjectRepo = new SubjectRepository()) {}
 
-  constructor() {
-    this.subjectRepo = new SubjectRepository();
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
+
+    if (pgError?.code === "23505") {
+      throw new AppError(
+        "A subject with this name already exists.",
+        409,
+        "DUPLICATE_SUBJECT",
+        "name",
+      );
+    }
+
+    if (pgError?.code === "23514") {
+      throw new AppError(
+        "Subject name cannot be empty.",
+        400,
+        "INVALID_SUBJECT_NAME",
+        "name",
+      );
+    }
+
+    if (pgError?.code === "23503") {
+      throw new AppError(
+        "Cannot delete this subject because it is still referenced by other records.",
+        409,
+        "SUBJECT_IN_USE",
+      );
+    }
+
+    throw error;
   }
 
-  // Create subject
   async createSubject(data: NewSubject) {
     const name = data.name?.trim();
 
     if (!name) {
-      throw new Error("Subject name cannot be empty.");
+      throw new AppError(
+        "Subject name cannot be empty.",
+        400,
+        "INVALID_SUBJECT_NAME",
+        "name",
+      );
     }
 
-    return this.subjectRepo.create({
-      ...data,
-      name,
-    });
+    try {
+      const created = await this.subjectRepo.create({ ...data, name });
+
+      if (!created) {
+        throw new AppError("Failed to create subject.", 500, "CREATE_FAILED");
+      }
+
+      return created;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
   }
 
-  // Get subject by ID
   async getSubjectById(id: string) {
-    if (!id?.trim()) {
-      throw new Error("Subject ID is required.");
+    const existing = await this.subjectRepo.findById(id);
+
+    if (!existing) {
+      throw new AppError("Subject not found.", 404, "NOT_FOUND");
     }
 
-    const existingSubject = await this.subjectRepo.findById(id);
-
-    if (!existingSubject) {
-      throw new Error("Subject not found.");
-    }
-
-    return existingSubject;
+    return existing;
   }
 
-  // Get all subjects
   async getAllSubjects() {
     return this.subjectRepo.findAll();
   }
 
-  // Get subjects by batch ID
   async getSubjectsByBatchId(batchId: string) {
-    if (!batchId?.trim()) {
-      throw new Error("Batch ID is required.");
-    }
-
     return this.subjectRepo.findByBatchId(batchId);
   }
 
-  // Update subject
   async updateSubject(id: string, data: UpdateSubject) {
-    if (!id?.trim()) {
-      throw new Error("Subject ID is required.");
+    const name = data.name?.trim();
+
+    if (!name) {
+      throw new AppError(
+        "Subject name cannot be empty.",
+        400,
+        "INVALID_SUBJECT_NAME",
+        "name",
+      );
     }
 
-    const existingSubject = await this.subjectRepo.findById(id);
+    try {
+      const updated = await this.subjectRepo.update(id, { name });
 
-    if (!existingSubject) {
-      throw new Error("Subject not found.");
-    }
-
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a subject.");
-    }
-
-    const updateData: UpdateSubject = { ...data };
-
-    // Validate subject name
-    if (data.name !== undefined) {
-      const name = data.name.trim();
-
-      if (!name) {
-        throw new Error("Subject name cannot be empty.");
+      if (!updated) {
+        throw new AppError("Subject not found.", 404, "NOT_FOUND");
       }
 
-      updateData.name = name;
+      return updated;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
-
-    // Validate batch ID
-    if (data.batchId !== undefined && !data.batchId.trim()) {
-      throw new Error("Batch ID cannot be empty.");
-    }
-
-    const updatedSubject = await this.subjectRepo.update(id, updateData);
-
-    if (!updatedSubject) {
-      throw new Error("Failed to update subject.");
-    }
-
-    return updatedSubject;
   }
 
-  // Delete subject
   async deleteSubject(id: string) {
-    if (!id?.trim()) {
-      throw new Error("Subject ID is required.");
+    try {
+      const deleted = await this.subjectRepo.delete(id);
+
+      if (!deleted) {
+        throw new AppError("Subject not found.", 404, "NOT_FOUND");
+      }
+
+      return deleted;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
-
-    const existingSubject = await this.subjectRepo.findById(id);
-
-    if (!existingSubject) {
-      throw new Error("Subject not found.");
-    }
-
-    const deletedSubject = await this.subjectRepo.delete(id);
-
-    if (!deletedSubject) {
-      throw new Error("Failed to delete subject.");
-    }
-
-    return deletedSubject;
   }
 }
+
+export const subjectService = new SubjectService();

@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
-
 import {
   ManagerRepository,
-  type UpdateManagerProfile,
+  type UpdateManagerUser,
   type UpdateOwnManagerProfile,
 } from "@/server/repositories/academic/manager-repository";
-
+import { db } from "@/db";
+import { AppError, getPgError } from "@/helper/errors/app-error";
 import {
   createManagerSchema,
+  updateManagerProfileSchema,
   updateOwnManagerProfileSchema,
   type CreateManagerInput,
   type UpdateOwnManagerProfileInput,
@@ -28,6 +29,8 @@ type CreateManagerDependencies = {
     image?: string | null;
     avatarFileId?: string | null;
   }) => Promise<CreatedAuthUser>;
+  // Compensating rollback agar profile insert fail ho jaye
+  deleteAuthUser?: (userId: string) => Promise<void>;
 };
 
 type CreateManagerResult = {
@@ -35,99 +38,103 @@ type CreateManagerResult = {
   managerProfileId: string;
   name: string;
   email: string;
+  temporaryPassword: string;
 };
 
-function getPostgresErrorCode(error: unknown): string | undefined {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    return error.code;
-  }
-
-  return undefined;
-}
-
-function getPostgresConstraint(error: unknown): string | undefined {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "constraint" in error &&
-    typeof error.constraint === "string"
-  ) {
-    return error.constraint;
-  }
-
-  return undefined;
-}
-
 export class ManagerService {
-  private readonly managerRepo: ManagerRepository;
+  constructor(private readonly managerRepo = new ManagerRepository()) {}
 
-  constructor() {
-    this.managerRepo = new ManagerRepository();
-  }
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
 
-  private normalizeEmail(email: string): string {
-    return email.trim().toLowerCase();
-  }
+    if (pgError?.code === "23505") {
+      const constraint = pgError.constraint ?? "";
+      const detail = pgError.detail ?? "";
 
-  private async assertEmailAvailable(email: string): Promise<void> {
-    const existingUser = await this.managerRepo.findUserByEmail(email);
+      if (
+        constraint.includes("employee_code") ||
+        detail.includes("employee_code")
+      ) {
+        throw new AppError(
+          "This employee code is already in use.",
+          409,
+          "DUPLICATE_EMPLOYEE_CODE",
+          "employeeCode",
+        );
+      }
 
-    if (existingUser) {
-      throw new Error("An account with this email already exists.");
+      if (constraint.includes("phone") || detail.includes("phone")) {
+        throw new AppError(
+          "This phone number is already in use.",
+          409,
+          "DUPLICATE_PHONE",
+          "phoneNumber",
+        );
+      }
+
+      if (constraint.includes("email") || detail.includes("email")) {
+        throw new AppError(
+          "An account with this email already exists.",
+          409,
+          "DUPLICATE_EMAIL",
+          "email",
+        );
+      }
+
+      if (constraint.includes("user_id") || detail.includes("user_id")) {
+        throw new AppError(
+          "A manager profile already exists for this user.",
+          409,
+          "DUPLICATE_MANAGER_PROFILE",
+        );
+      }
+
+      throw new AppError("Duplicate record already exists.", 409, "CONFLICT");
     }
-  }
 
-  private validateEmployeeCode(
-    employeeCode: string | null | undefined,
-  ): string {
-    const normalized = employeeCode?.trim();
-
-    if (!normalized || normalized.length < 2 || normalized.length > 50) {
-      throw new Error(
-        "Employee code must contain between 2 and 50 characters.",
+    if (pgError?.code === "23514") {
+      throw new AppError(
+        "Employee code cannot be blank.",
+        400,
+        "INVALID_EMPLOYEE_CODE",
+        "employeeCode",
       );
     }
 
-    return normalized;
+    throw error;
   }
 
   private generateTemporaryPassword(): string {
-    return randomBytes(24).toString("base64url").slice(0, 8);
+    return randomBytes(6).toString("base64url");
   }
 
-  // ============================================
-  // CREATE MANAGER
-  // ============================================
+  // ------------------------------------------------
+  // Create Manager
+  // ------------------------------------------------
 
   async createManager(
     input: CreateManagerInput,
     dependencies: CreateManagerDependencies,
   ): Promise<CreateManagerResult> {
-    const parsed = createManagerSchema.safeParse(input);
+    const data = createManagerSchema.parse(input);
+    const email = data.email.trim().toLowerCase();
 
-    if (!parsed.success) {
-      throw new Error(
-        parsed.error.issues.map((issue) => issue.message).join(", "),
+    const existingUser = await this.managerRepo.findUserByEmail(email);
+
+    if (existingUser) {
+      throw new AppError(
+        "An account with this email already exists.",
+        409,
+        "DUPLICATE_EMAIL",
+        "email",
       );
     }
 
-    const data = parsed.data;
-    const email = this.normalizeEmail(data.email);
-
-    await this.assertEmailAvailable(email);
-
-    const employeeCode = this.validateEmployeeCode(data.employeeCode);
     const temporaryPassword = this.generateTemporaryPassword();
-
-    console.log("manger-pswrd", temporaryPassword);
+    console.log(`Temporary password for ${email}: ${temporaryPassword}`);
 
     const createdUser = await dependencies.createAuthUser({
-      name: data.name.trim(),
+      name: data.name,
       email,
       password: temporaryPassword,
       phoneNumber: data.phoneNumber,
@@ -135,137 +142,171 @@ export class ManagerService {
       avatarFileId: data.avatarFileId ?? null,
     });
 
-    const profile = await this.managerRepo.create({
-      userId: createdUser.id,
-      employeeCode,
-    });
+    try {
+      const profile = await this.managerRepo.create({
+        userId: createdUser.id,
+        employeeCode: data.employeeCode,
+      });
 
-    return {
-      userId: createdUser.id,
-      managerProfileId: profile.id,
-      name: createdUser.name,
-      email: createdUser.email,
-    };
+      if (!profile) {
+        throw new AppError(
+          "Failed to create manager profile.",
+          500,
+          "CREATE_FAILED",
+        );
+      }
+
+      return {
+        userId: createdUser.id,
+        managerProfileId: profile.id,
+        name: createdUser.name,
+        email: createdUser.email,
+        temporaryPassword,
+      };
+    } catch (error) {
+      // Orphan auth user cleanup
+      if (dependencies.deleteAuthUser) {
+        await dependencies.deleteAuthUser(createdUser.id).catch(() => {});
+      }
+
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
   }
 
-  // ============================================
-  // GET ALL MANAGERS
-  // ============================================
+  // ------------------------------------------------
+  // Reads
+  // ------------------------------------------------
 
   async getAllManagers() {
     return this.managerRepo.findAll();
   }
 
-  // ============================================
-  // GET MANAGER BY PROFILE ID
-  // ============================================
-
   async getProfileById(id: string) {
     const profile = await this.managerRepo.findById(id);
 
     if (!profile) {
-      throw new Error("Manager profile not found.");
+      throw new AppError("Manager profile not found.", 404, "NOT_FOUND");
     }
 
     return profile;
   }
-
-  // ============================================
-  // GET MANAGER BY USER ID
-  // ============================================
 
   async getProfileByUserId(userId: string) {
     const profile = await this.managerRepo.findByUserId(userId);
 
     if (!profile) {
-      throw new Error("Manager profile not found for this user.");
+      throw new AppError(
+        "Manager profile not found for this user.",
+        404,
+        "NOT_FOUND",
+      );
     }
 
     return profile;
   }
 
-  // ============================================
-  // ADMIN UPDATE MANAGER PROFILE
-  // ============================================
+  // ------------------------------------------------
+  // Admin Update Manager Profile (1 DB query)
+  // ------------------------------------------------
 
-  async updateManagerProfile(id: string, data: UpdateManagerProfile) {
-    const profile = await this.managerRepo.findById(id);
-
-    if (!profile) {
-      throw new Error("Manager profile not found.");
-    }
-
-    const updates: UpdateManagerProfile = {};
-
-    if (data.employeeCode !== undefined) {
-      updates.employeeCode = this.validateEmployeeCode(data.employeeCode);
-    }
-
-    if (Object.keys(updates).length === 0) {
-      throw new Error("At least one valid field is required to update.");
-    }
+  async updateManagerProfile(id: string, data: unknown) {
+    const parsed = updateManagerProfileSchema.parse(data);
 
     try {
-      const updatedProfile = await this.managerRepo.update(id, updates);
+      return await db.transaction(async (tx) => {
+        const profile = await this.managerRepo.findById(id, tx);
 
-      if (!updatedProfile) {
-        throw new Error("Failed to update manager profile.");
-      }
+        if (!profile) {
+          throw new AppError("Manager profile not found.", 404, "NOT_FOUND");
+        }
 
-      return updatedProfile;
+        const userUpdates: UpdateManagerUser = {
+          ...(parsed.name !== undefined && { name: parsed.name }),
+          ...(parsed.email !== undefined && { email: parsed.email }),
+          ...(parsed.phoneNumber !== undefined && {
+            phoneNumber: parsed.phoneNumber,
+          }),
+          ...(parsed.image !== undefined && { image: parsed.image }),
+          ...(parsed.avatarFileId !== undefined && {
+            avatarFileId: parsed.avatarFileId,
+          }),
+        };
+
+        if (Object.keys(userUpdates).length > 0) {
+          if (parsed.email !== undefined) {
+            const existingUser = await this.managerRepo.findUserByEmail(
+              parsed.email,
+              tx,
+            );
+
+            if (existingUser && existingUser.id !== profile.userId) {
+              throw new AppError(
+                "An account with this email already exists.",
+                409,
+                "DUPLICATE_EMAIL",
+                "email",
+              );
+            }
+          }
+
+          await this.managerRepo.updateManagerUser(
+            profile.userId,
+            userUpdates,
+            tx,
+          );
+        }
+
+        if (parsed.employeeCode !== undefined) {
+          const updated = await this.managerRepo.update(
+            id,
+            { employeeCode: parsed.employeeCode },
+            tx,
+          );
+
+          if (!updated) {
+            throw new AppError("Manager profile not found.", 404, "NOT_FOUND");
+          }
+        }
+
+        return {
+          ...profile,
+          ...(parsed.employeeCode !== undefined && {
+            employeeCode: parsed.employeeCode,
+          }),
+        };
+      });
     } catch (error) {
-      if (
-        getPostgresErrorCode(error) === "23505" &&
-        getPostgresConstraint(error) === "manager_profiles_employee_code_unique"
-      ) {
-        throw new Error("This employee code is already in use.");
-      }
-
-      throw error;
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
   }
 
-  // ============================================
-  // UPDATE OWN MANAGER PROFILE
-  // ============================================
+  // ------------------------------------------------
+  // Manager Update Own Profile
+  // ------------------------------------------------
 
   async updateOwnProfile(userId: string, input: UpdateOwnManagerProfileInput) {
-    const parsed = updateOwnManagerProfileSchema.safeParse(input);
-
-    if (!parsed.success) {
-      throw new Error(
-        parsed.error.issues.map((issue) => issue.message).join(", "),
-      );
-    }
+    const data = updateOwnManagerProfileSchema.parse(input);
 
     const managerProfile = await this.managerRepo.findByUserId(userId);
 
     if (!managerProfile) {
-      throw new Error("Manager profile not found for this user.");
+      throw new AppError(
+        "Manager profile not found for this user.",
+        404,
+        "NOT_FOUND",
+      );
     }
 
-    const data = parsed.data;
-    const updates: UpdateOwnManagerProfile = {};
-
-    if (data.name !== undefined) {
-      updates.name = data.name.trim();
-    }
-
-    if (data.phoneNumber !== undefined) {
-      updates.phoneNumber = data.phoneNumber.trim();
-    }
-
-    if (data.image !== undefined) {
-      updates.image = data.image;
-    }
-
-    if (data.avatarFileId !== undefined) {
-      updates.avatarFileId = data.avatarFileId;
-    }
-
-    if (Object.keys(updates).length === 0) {
-      throw new Error("At least one valid field is required to update.");
-    }
+    const updates: UpdateOwnManagerProfile = {
+      ...(data.name !== undefined && { name: data.name }),
+      ...(data.phoneNumber !== undefined && { phoneNumber: data.phoneNumber }),
+      ...(data.image !== undefined && { image: data.image }),
+      ...(data.avatarFileId !== undefined && {
+        avatarFileId: data.avatarFileId,
+      }),
+    };
 
     try {
       const updatedUser = await this.managerRepo.updateUserProfile(
@@ -274,365 +315,29 @@ export class ManagerService {
       );
 
       if (!updatedUser) {
-        throw new Error("Failed to update manager profile.");
+        throw new AppError("User account not found.", 404, "USER_NOT_FOUND");
       }
 
       return updatedUser;
     } catch (error) {
-      if (
-        getPostgresErrorCode(error) === "23505" &&
-        getPostgresConstraint(error) === "user_phone_number_unique"
-      ) {
-        throw new Error("This phone number is already in use.");
-      }
-
-      throw error;
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
   }
 
-  // ============================================
-  // DELETE MANAGER PROFILE
-  // ============================================
+  // ------------------------------------------------
+  // Delete Manager Profile (1 DB query)
+  // ------------------------------------------------
 
   async deleteProfile(id: string) {
-    const profile = await this.managerRepo.findById(id);
+    const deleted = await this.managerRepo.delete(id);
 
-    if (!profile) {
-      throw new Error("Manager profile not found.");
+    if (!deleted) {
+      throw new AppError("Manager profile not found.", 404, "NOT_FOUND");
     }
 
-    const deletedProfile = await this.managerRepo.delete(id);
-
-    if (!deletedProfile) {
-      throw new Error("Failed to delete manager profile.");
-    }
-
-    return deletedProfile;
+    return deleted;
   }
 }
 
 export const managerService = new ManagerService();
-
-// import { randomBytes } from "node:crypto";
-
-// import {
-//   ManagerRepository,
-//   type UpdateManagerProfile,
-//   type UpdateOwnManagerProfile,
-// } from "@/server/repositories/academic/manager-repository";
-
-// import {
-//   createManagerSchema,
-//   updateOwnManagerProfileSchema,
-//   type CreateManagerInput,
-//   type UpdateOwnManagerProfileInput,
-// } from "@/validations/academic/manager-validations";
-
-// import { sendTemporaryPasswordEmail } from "@/helper/sendTemporaryPasswordEmail";
-
-// type CreatedAuthUser = {
-//   id: string;
-//   name: string;
-//   email: string;
-// };
-
-// type CreateManagerDependencies = {
-//   createAuthUser: (input: {
-//     name: string;
-//     email: string;
-//     password: string;
-//     phoneNumber: string;
-//     image?: string | null;
-//     avatarFileId?: string | null;
-//   }) => Promise<CreatedAuthUser>;
-// };
-
-// type CreateManagerResult = {
-//   userId: string;
-//   managerProfileId: string;
-//   name: string;
-//   email: string;
-//   password: string; // Temporary password
-// };
-
-// function getPostgresErrorCode(error: unknown): string | undefined {
-//   if (
-//     typeof error === "object" &&
-//     error !== null &&
-//     "code" in error &&
-//     typeof error.code === "string"
-//   ) {
-//     return error.code;
-//   }
-
-//   return undefined;
-// }
-
-// function getPostgresConstraint(error: unknown): string | undefined {
-//   if (
-//     typeof error === "object" &&
-//     error !== null &&
-//     "constraint" in error &&
-//     typeof error.constraint === "string"
-//   ) {
-//     return error.constraint;
-//   }
-
-//   return undefined;
-// }
-
-// export class ManagerService {
-//   private readonly managerRepo: ManagerRepository;
-
-//   constructor() {
-//     this.managerRepo = new ManagerRepository();
-//   }
-
-//   private normalizeEmail(email: string): string {
-//     return email.trim().toLowerCase();
-//   }
-
-//   private async assertEmailAvailable(email: string): Promise<void> {
-//     const existingUser = await this.managerRepo.findUserByEmail(email);
-
-//     if (existingUser) {
-//       throw new Error("An account with this email already exists.");
-//     }
-//   }
-
-//   private validateEmployeeCode(
-//     employeeCode: string | null | undefined,
-//   ): string {
-//     const normalized = employeeCode?.trim();
-
-//     if (!normalized || normalized.length < 2 || normalized.length > 50) {
-//       throw new Error(
-//         "Employee code must contain between 2 and 50 characters.",
-//       );
-//     }
-
-//     return normalized;
-//   }
-
-//   private generateTemporaryPassword(): string {
-//     return randomBytes(24).toString("base64url").slice(0, 8);
-//   }
-
-//   /**
-//    * Creates a manager's Better Auth account and manager profile.
-//    */
-//   async createManager(
-//     input: CreateManagerInput,
-//     dependencies: CreateManagerDependencies,
-//   ): Promise<CreateManagerResult> {
-//     const parsed = createManagerSchema.safeParse(input);
-
-//     if (!parsed.success) {
-//       throw new Error(
-//         parsed.error.issues.map((issue) => issue.message).join(", "),
-//       );
-//     }
-
-//     const data = parsed.data;
-//     const email = this.normalizeEmail(data.email);
-
-//     await this.assertEmailAvailable(email);
-
-//     const employeeCode = this.validateEmployeeCode(data.employeeCode);
-//     const temporaryPassword = this.generateTemporaryPassword();
-//     console.log('temporary-pswrd', temporaryPassword);
-
-//     const createdUser = await dependencies.createAuthUser({
-//       name: data.name.trim(),
-//       email,
-//       password: temporaryPassword,
-//       phoneNumber: data.phoneNumber,
-//       image: data.image ?? null,
-//       avatarFileId: data.avatarFileId ?? null,
-//     });
-
-//     // Create the manager profile after the auth user exists.
-//     const profile = await this.managerRepo.create({
-//       userId: createdUser.id,
-//       employeeCode,
-//     });
-
-//     // Send the temporary password to the manager.
-//     // await sendTemporaryPasswordEmail({
-//     //   to: createdUser.email,
-//     //   userName: createdUser.name,
-//     //   temporaryPassword,
-//     //   loginUrl: `${process.env.NEXT_PUBLIC_APP_URL}/sign-in`,
-//     // });
-
-//     // Never return the temporary password.
-//     return {
-//       userId: createdUser.id,
-//       managerProfileId: profile.id,
-//       name: createdUser.name,
-//       email: createdUser.email,
-//       password: temporaryPassword, // Include the temporary password in the return value
-//     };
-//   }
-
-//   /**
-//    * Get all managers with their user information.
-//    */
-//   async getAllManagers() {
-//     return this.managerRepo.findAll();
-//   }
-
-//   /**
-//    * Get a manager profile by profile ID.
-//    */
-//   async getProfileById(id: string) {
-//     const profile = await this.managerRepo.findById(id);
-
-//     if (!profile) {
-//       throw new Error("Manager profile not found.");
-//     }
-
-//     return profile;
-//   }
-
-//   /**
-//    * Get a manager profile by Better Auth user ID.
-//    */
-//   async getProfileByUserId(userId: string) {
-//     const profile = await this.managerRepo.findByUserId(userId);
-
-//     if (!profile) {
-//       throw new Error("Manager profile not found for this user.");
-//     }
-
-//     return profile;
-//   }
-
-//   /**
-//    * Admin-controlled update.
-//    * Only employeeCode is accepted by UpdateManagerProfile.
-//    * Admin authorization must be checked in the API route.
-//    */
-//   async updateManagerProfile(id: string, data: UpdateManagerProfile) {
-//     const profile = await this.managerRepo.findById(id);
-
-//     if (!profile) {
-//       throw new Error("Manager profile not found.");
-//     }
-
-//     const updates: UpdateManagerProfile = {};
-
-//     if (data.employeeCode !== undefined) {
-//       updates.employeeCode = this.validateEmployeeCode(data.employeeCode);
-//     }
-
-//     if (Object.keys(updates).length === 0) {
-//       throw new Error("At least one valid field is required to update.");
-//     }
-
-//     try {
-//       const updatedProfile = await this.managerRepo.update(id, updates);
-
-//       if (!updatedProfile) {
-//         throw new Error("Failed to update manager profile.");
-//       }
-
-//       return updatedProfile;
-//     } catch (error) {
-//       if (
-//         getPostgresErrorCode(error) === "23505" &&
-//         getPostgresConstraint(error) === "manager_profiles_employee_code_unique"
-//       ) {
-//         throw new Error("This employee code is already in use.");
-//       }
-
-//       throw error;
-//     }
-//   }
-
-//   /**
-//    * Update the authenticated manager's personal information.
-//    * userId must come from the authenticated server-side session,
-//    * never from the request body.
-//    */
-//   async updateOwnProfile(userId: string, input: UpdateOwnManagerProfileInput) {
-//     const parsed = updateOwnManagerProfileSchema.safeParse(input);
-
-//     if (!parsed.success) {
-//       throw new Error(
-//         parsed.error.issues.map((issue) => issue.message).join(", "),
-//       );
-//     }
-
-//     const managerProfile = await this.managerRepo.findByUserId(userId);
-
-//     if (!managerProfile) {
-//       throw new Error("Manager profile not found for this user.");
-//     }
-
-//     const data = parsed.data;
-//     const updates: UpdateOwnManagerProfile = {};
-
-//     if (data.name !== undefined) {
-//       updates.name = data.name.trim();
-//     }
-
-//     if (data.phoneNumber !== undefined) {
-//       updates.phoneNumber = data.phoneNumber.trim();
-//     }
-
-//     if (data.image !== undefined) {
-//       updates.image = data.image;
-//     }
-
-//     if (data.avatarFileId !== undefined) {
-//       updates.avatarFileId = data.avatarFileId;
-//     }
-
-//     if (Object.keys(updates).length === 0) {
-//       throw new Error("At least one valid field is required to update.");
-//     }
-
-//     try {
-//       const updatedUser = await this.managerRepo.updateUserProfile(
-//         userId,
-//         updates,
-//       );
-
-//       if (!updatedUser) {
-//         throw new Error("Failed to update manager profile.");
-//       }
-
-//       return updatedUser;
-//     } catch (error) {
-//       if (
-//         getPostgresErrorCode(error) === "23505" &&
-//         getPostgresConstraint(error) === "user_phone_number_unique"
-//       ) {
-//         throw new Error("This phone number is already in use.");
-//       }
-
-//       throw error;
-//     }
-//   }
-
-//   /**
-//    * Delete only the manager profile.
-//    * This does not delete or deactivate the Better Auth user.
-//    */
-//   async deleteProfile(id: string) {
-//     const profile = await this.managerRepo.findById(id);
-
-//     if (!profile) {
-//       throw new Error("Manager profile not found.");
-//     }
-
-//     const deletedProfile = await this.managerRepo.delete(id);
-
-//     if (!deletedProfile) {
-//       throw new Error("Failed to delete manager profile.");
-//     }
-
-//     return deletedProfile;
-//   }
-// }

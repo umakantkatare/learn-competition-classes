@@ -1,129 +1,73 @@
 import { NextRequest, NextResponse } from "next/server";
-
+import { z } from "zod";
 import { ChapterService } from "@/server/services/academic/chapter-service";
 import { createChapterSchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const chapterService = new ChapterService();
+const uuidSchema = z.string().trim().uuid("Invalid subject ID.");
 
-// ==========================================
-// GET: Fetch Chapters by Subject
-// ==========================================
+// GET /api/chapters?subjectId=<uuid>
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const subjectId = searchParams.get("subjectId");
+    const subjectIdParam = req.nextUrl.searchParams.get("subjectId")?.trim();
 
-    if (!subjectId?.trim()) {
+    if (!subjectIdParam) {
       return NextResponse.json(
         {
           success: false,
-          error: "Please provide a subjectId query parameter",
+          code: "MISSING_QUERY_PARAM",
+          message: "Please provide a subjectId query parameter.",
+          error: "Please provide a subjectId query parameter.",
         },
         { status: 400 },
       );
     }
 
+    const subjectId = uuidSchema.parse(subjectIdParam);
     const chapters = await chapterService.getChaptersBySubject(subjectId);
 
-    if (!chapters) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Chapters not found",
-        },
-        { status: 404 },
-      );
-    }
-
     return NextResponse.json(
-      {
-        success: true,
-        data: chapters,
-      },
-      { status: 200 },
+      { success: true, data: chapters },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    console.error("GET /api/chapters error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to fetch chapters",
-      },
-      { status: 500 },
-    );
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }
 
-// ==========================================
-// POST: Create a Chapter
-// ADMIN / MANAGER only
-// ==========================================
+// POST /api/chapters (Admin / Manager only)
 export async function POST(req: NextRequest) {
   try {
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to create chapters.";
+
       return NextResponse.json(
-        {
-          success: false,
-        },
+        { success: false, message, error: message },
         { status: access.status },
       );
     }
 
-    // 3. Parse JSON safely
-    let body: unknown;
+    const body: unknown = await req.json();
+    const validatedData = createChapterSchema.parse(body);
 
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Invalid JSON request body",
-        },
-        { status: 400 },
-      );
-    }
-
-    // 4. Validate request body
-    const validationResult = createChapterSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            validationResult.error.issues[0]?.message ?? "Invalid chapter data",
-        },
-        { status: 400 },
-      );
-    }
-
-    // 5. Create chapter
-    const newChapter = await chapterService.createChapter(
-      validationResult.data,
-    );
+    const newChapter = await chapterService.createChapter(validatedData);
 
     return NextResponse.json(
       {
         success: true,
-        message: "Chapter created successfully",
+        message: "Chapter created successfully.",
         data: newChapter,
       },
-      { status: 201 },
+      { status: 201, headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    console.error("POST /api/chapters error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Failed to create chapter",
-      },
-      { status: 500 },
-    );
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }

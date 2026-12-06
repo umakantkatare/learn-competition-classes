@@ -1,27 +1,30 @@
 import { db } from "@/db";
-import { lecture } from "@/db/schema/academic-schema";
+import {
+  batchLectures,
+  lecture,
+  teacherProfiles,
+} from "@/db/schema/academic-schema";
+import { user } from "@/db/schema/auth-schema";
 import { asc, eq } from "drizzle-orm";
 
 export type Lecture = typeof lecture.$inferSelect;
 export type NewLecture = typeof lecture.$inferInsert;
+export type UpdateLecture = Partial<Omit<NewLecture, "id" | "createdAt">>;
 
-export type UpdateLecture = Partial<Omit<NewLecture, "id">>;
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
 
 export class LectureRepository {
-  // Create lecture
-  async create(data: NewLecture): Promise<Lecture> {
-    const [result] = await db.insert(lecture).values(data).returning();
-
-    if (!result) {
-      throw new Error("Failed to create lecture");
-    }
-
+  async create(data: NewLecture, executor: DbExecutor = db): Promise<Lecture> {
+    const [result] = await executor.insert(lecture).values(data).returning();
     return result;
   }
 
-  // Find lecture by ID
-  async findById(id: string): Promise<Lecture | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Lecture | undefined> {
+    const [result] = await executor
       .select()
       .from(lecture)
       .where(eq(lecture.id, id))
@@ -30,22 +33,49 @@ export class LectureRepository {
     return result;
   }
 
-  // Get all lectures for a chapter
-  async findByChapterId(chapterId: string): Promise<Lecture[]> {
-    return db
-      .select()
+  // Chapter ke saare lectures teacher info ke saath (1 query, zero N+1)
+  async findByChapterId(chapterId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        lecture,
+        teacher: {
+          id: teacherProfiles.id,
+          name: user.name,
+          image: user.image,
+        },
+      })
       .from(lecture)
+      .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
+      .innerJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(lecture.chapterId, chapterId))
-      .orderBy(asc(lecture.id));
+      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
   }
 
-  // Update lecture
-  async update(id: string, data: UpdateLecture): Promise<Lecture | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a lecture");
-    }
+  // Batch ke saare lectures (via batch_lectures, 1 query, zero N+1)
+  async findByBatchId(batchId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        lecture,
+        teacher: {
+          id: teacherProfiles.id,
+          name: user.name,
+          image: user.image,
+        },
+      })
+      .from(batchLectures)
+      .innerJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
+      .innerJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(eq(batchLectures.batchId, batchId))
+      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
+  }
 
-    const [result] = await db
+  async update(
+    id: string,
+    data: UpdateLecture,
+    executor: DbExecutor = db,
+  ): Promise<Lecture | undefined> {
+    const [result] = await executor
       .update(lecture)
       .set(data)
       .where(eq(lecture.id, id))
@@ -54,9 +84,11 @@ export class LectureRepository {
     return result;
   }
 
-  // Delete lecture
-  async delete(id: string): Promise<Lecture | undefined> {
-    const [result] = await db
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Lecture | undefined> {
+    const [result] = await executor
       .delete(lecture)
       .where(eq(lecture.id, id))
       .returning();
@@ -64,3 +96,5 @@ export class LectureRepository {
     return result;
   }
 }
+
+export const lectureRepository = new LectureRepository();

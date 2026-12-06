@@ -20,7 +20,9 @@ import { toast } from "sonner";
 import {
   useGetAllTeachers,
   useDeleteTeacher,
+  type TeachersListData,
 } from "@/hooks/academic/use-teachers";
+import { useGetAllSubjects } from "@/hooks/academic/use-subject";
 
 import TeacherForm from "./teacher-form";
 
@@ -28,9 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-
 import {
   Card,
   CardContent,
@@ -38,7 +38,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-
 import {
   Table,
   TableBody,
@@ -47,14 +46,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
 import {
   AlertDialog,
   AlertDialogAction,
@@ -67,31 +64,13 @@ import {
 } from "@/components/ui/alert-dialog";
 
 // --------------------------------------------------
-// Types
+// Types & Helpers
 // --------------------------------------------------
 
-type Teacher = {
-  id: string;
-  name: string;
+type TeacherItem = TeachersListData[number];
+type TeacherSubjectItem = { id: string; name: string };
 
-  // Profile image fields
-  image?: string | null;
-  teacherProfile?: string | null;
-  profile?: string | null;
-  avatarFileId?: string | null;
-
-  email: string;
-  phone: string;
-  subject: string | string[];
-  experienceYears: number;
-  qualification: string;
-};
-
-// --------------------------------------------------
-// Teacher Helpers
-// --------------------------------------------------
-
-function getTeacherInitials(name?: string): string {
+function getTeacherInitials(name?: string | null): string {
   if (!name?.trim()) return "T";
 
   return name
@@ -102,39 +81,158 @@ function getTeacherInitials(name?: string): string {
     .join("");
 }
 
-/**
- * Returns teacher profile image URL.
- * Supports different API field names.
- */
-function getTeacherProfile(teacher: Teacher): string | undefined {
-  return (
-    teacher.image || teacher.teacherProfile || teacher.profile || undefined
-  );
+function getTeacherProfile(teacher: TeacherItem): string | undefined {
+  if ("image" in teacher && teacher.image) return String(teacher.image);
+  if ("teacherProfile" in teacher && teacher.teacherProfile) {
+    return String(teacher.teacherProfile);
+  }
+  if ("profile" in teacher && teacher.profile) {
+    return String(teacher.profile);
+  }
+  return undefined;
 }
 
-/**
- * Normalize subjects returned from database.
- */
-function normalizeSubjects(subject: string | string[]): string[] {
-  if (Array.isArray(subject)) return subject;
+function getTeacherPhone(teacher: TeacherItem): string {
+  if ("phoneNumber" in teacher && teacher.phoneNumber) {
+    return String(teacher.phoneNumber);
+  }
+  if ("phone" in teacher && teacher.phone) {
+    return String(teacher.phone);
+  }
+  return "";
+}
 
-  if (!subject) return [];
+function getTeacherAvatarFileId(teacher: TeacherItem): string | null {
+  if ("avatarFileId" in teacher && teacher.avatarFileId) {
+    return String(teacher.avatarFileId);
+  }
+  return null;
+}
 
-  const value = subject.trim();
+function getTeacherBio(teacher: TeacherItem): string {
+  if ("bio" in teacher && teacher.bio) {
+    return String(teacher.bio);
+  }
+  return "";
+}
 
-  if (value.startsWith("{") && value.endsWith("}")) {
+function parseLegacySubjectStrings(value: unknown): string[] {
+  if (Array.isArray(value)) {
     return value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  if (typeof value !== "string") return [];
+
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    return trimmed
       .slice(1, -1)
       .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
       .map((item) => item.trim().replace(/^"(.*)"$/, "$1"))
       .filter(Boolean);
   }
 
-  return [value];
+  return [trimmed];
+}
+
+function resolveTeacherSubjects(
+  teacher: TeacherItem,
+  subjectsById: Map<string, TeacherSubjectItem>,
+  subjectsByName: Map<string, TeacherSubjectItem>,
+): TeacherSubjectItem[] {
+  const record = teacher as Record<string, unknown>;
+  const resolved: TeacherSubjectItem[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (item: TeacherSubjectItem) => {
+    const key = `${item.id}:${item.name.toLowerCase()}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      resolved.push(item);
+    }
+  };
+
+  // 1. teacher.subjects -> { id, name }[] or { subject: { id, name } }[] or string[]
+  if (Array.isArray(record.subjects)) {
+    for (const entry of record.subjects) {
+      if (typeof entry === "string") {
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+
+        const match =
+          subjectsById.get(trimmed) ??
+          subjectsByName.get(trimmed.toLowerCase());
+        pushUnique(match ?? { id: trimmed, name: trimmed });
+      } else if (entry && typeof entry === "object") {
+        const obj = entry as Record<string, unknown>;
+
+        if (typeof obj.id === "string" && typeof obj.name === "string") {
+          pushUnique({ id: obj.id, name: obj.name });
+        } else if (obj.subject && typeof obj.subject === "object") {
+          const nested = obj.subject as Record<string, unknown>;
+          if (
+            typeof nested.id === "string" &&
+            typeof nested.name === "string"
+          ) {
+            pushUnique({ id: nested.id, name: nested.name });
+          }
+        } else if (typeof obj.subjectId === "string") {
+          const match = subjectsById.get(obj.subjectId);
+          if (match) pushUnique(match);
+        }
+      }
+    }
+  }
+
+  // 2. teacher.teacherSubjects -> Drizzle relation [{ subjectId, subject: { id, name } }]
+  if (Array.isArray(record.teacherSubjects)) {
+    for (const entry of record.teacherSubjects) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+
+      if (obj.subject && typeof obj.subject === "object") {
+        const nested = obj.subject as Record<string, unknown>;
+        if (typeof nested.id === "string" && typeof nested.name === "string") {
+          pushUnique({ id: nested.id, name: nested.name });
+          continue;
+        }
+      }
+
+      if (typeof obj.subjectId === "string") {
+        const match = subjectsById.get(obj.subjectId);
+        if (match) pushUnique(match);
+      }
+    }
+  }
+
+  // 3. teacher.subjectIds -> string[] resolved from useGetAllSubjects()
+  if (Array.isArray(record.subjectIds)) {
+    for (const id of record.subjectIds) {
+      if (typeof id !== "string") continue;
+      const match = subjectsById.get(id.trim());
+      if (match) pushUnique(match);
+    }
+  }
+
+  // 4. Legacy teacher.subject -> string | string[]
+  if (record.subject) {
+    for (const raw of parseLegacySubjectStrings(record.subject)) {
+      const match =
+        subjectsById.get(raw) ?? subjectsByName.get(raw.toLowerCase());
+      pushUnique(match ?? { id: raw, name: raw });
+    }
+  }
+
+  return resolved;
 }
 
 // --------------------------------------------------
-// Teacher List Skeleton
+// Subcomponents
 // --------------------------------------------------
 
 function TeacherListSkeleton() {
@@ -146,10 +244,6 @@ function TeacherListSkeleton() {
     </div>
   );
 }
-
-// --------------------------------------------------
-// Empty State
-// --------------------------------------------------
 
 function TeacherEmptyState({ isSearching }: { isSearching: boolean }) {
   return (
@@ -173,10 +267,6 @@ function TeacherEmptyState({ isSearching }: { isSearching: boolean }) {
   );
 }
 
-// --------------------------------------------------
-// Error State
-// --------------------------------------------------
-
 function TeacherErrorState({
   onRetry,
   isFetching,
@@ -196,7 +286,6 @@ function TeacherErrorState({
         <h3 className="font-semibold text-foreground">
           Failed to load teachers
         </h3>
-
         <p className="text-sm text-muted-foreground">{message}</p>
       </div>
 
@@ -210,17 +299,13 @@ function TeacherErrorState({
   );
 }
 
-// --------------------------------------------------
-// Delete Confirmation Dialog
-// --------------------------------------------------
-
 function DeleteTeacherDialog({
   teacher,
   isDeleting,
   onClose,
   onConfirm,
 }: {
-  teacher: Teacher | null;
+  teacher: TeacherItem | null;
   isDeleting: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -280,11 +365,7 @@ function DeleteTeacherDialog({
   );
 }
 
-// --------------------------------------------------
-// Teacher Avatar
-// --------------------------------------------------
-
-function TeacherAvatar({ teacher }: { teacher: Teacher }) {
+function TeacherAvatar({ teacher }: { teacher: TeacherItem }) {
   const profileUrl = getTeacherProfile(teacher);
 
   return (
@@ -305,12 +386,12 @@ function TeacherAvatar({ teacher }: { teacher: Teacher }) {
 }
 
 // --------------------------------------------------
-// Teacher List
+// Main Component
 // --------------------------------------------------
 
 export default function TeacherList() {
   const {
-    data: teachers,
+    data: teachers = [],
     isLoading,
     isError,
     error,
@@ -318,32 +399,45 @@ export default function TeacherList() {
     isFetching,
   } = useGetAllTeachers();
 
-  const deleteTeacherMutation = useDeleteTeacher();
+  const { data: allSubjects = [] } = useGetAllSubjects();
 
+  const deleteTeacherMutation = useDeleteTeacher();
   const isDeleting = deleteTeacherMutation.isPending;
 
   const [search, setSearch] = useState("");
+  const [selectedTeacher, setSelectedTeacher] = useState<TeacherItem | null>(
+    null,
+  );
+  const [teacherToDelete, setTeacherToDelete] = useState<TeacherItem | null>(
+    null,
+  );
 
-  const [selectedTeacher, setSelectedTeacher] = useState<Teacher | null>(null);
+  // Lookup maps for resolving subjectIds or names from useGetAllSubjects()
+  const { subjectsById, subjectsByName } = useMemo(() => {
+    const byId = new Map<string, TeacherSubjectItem>();
+    const byName = new Map<string, TeacherSubjectItem>();
 
-  const [teacherToDelete, setTeacherToDelete] = useState<Teacher | null>(null);
+    for (const sub of allSubjects) {
+      const item = { id: sub.id, name: sub.name };
+      byId.set(sub.id, item);
+      byName.set(sub.name.trim().toLowerCase(), item);
+    }
 
-  // --------------------------------------------------
-  // Search and Filter
-  // --------------------------------------------------
+    return { subjectsById: byId, subjectsByName: byName };
+  }, [allSubjects]);
 
   const filteredTeachers = useMemo(() => {
-    const list = (teachers ?? []) as Teacher[];
     const query = search.trim().toLowerCase();
+    if (!query) return teachers;
 
-    if (!query) return list;
-
-    return list.filter((teacher) =>
+    return teachers.filter((teacher) =>
       [
         teacher.name,
         teacher.email,
-        teacher.phone,
-        teacher.subject,
+        getTeacherPhone(teacher),
+        resolveTeacherSubjects(teacher, subjectsById, subjectsByName)
+          .map((sub) => sub.name)
+          .join(" "),
         teacher.experienceYears,
         teacher.qualification,
       ].some((value) =>
@@ -352,46 +446,46 @@ export default function TeacherList() {
           .includes(query),
       ),
     );
-  }, [teachers, search]);
-
-  // --------------------------------------------------
-  // Refresh
-  // --------------------------------------------------
+  }, [teachers, search, subjectsById, subjectsByName]);
 
   function handleRefresh() {
     void refetch();
   }
-
-  // --------------------------------------------------
-  // Delete Teacher
-  // --------------------------------------------------
 
   async function handleDeleteTeacher() {
     if (!teacherToDelete || isDeleting) return;
 
     try {
       await deleteTeacherMutation.mutateAsync(teacherToDelete.id);
-
       toast.success("Teacher deleted successfully.");
       setTeacherToDelete(null);
-    } catch (error) {
+    } catch (err) {
       toast.error(
-        error instanceof Error
-          ? error.message
+        err instanceof Error
+          ? err.message
           : "Unable to delete teacher. Please try again.",
       );
     }
   }
 
-  // --------------------------------------------------
-  // Render
-  // --------------------------------------------------
+  const selectedTeacherSubjectIds = useMemo(() => {
+    if (!selectedTeacher) return [];
+
+    return resolveTeacherSubjects(
+      selectedTeacher,
+      subjectsById,
+      subjectsByName,
+    ).flatMap((sub) => {
+      const match =
+        subjectsById.get(sub.id) ??
+        subjectsByName.get(sub.name.trim().toLowerCase());
+      return match ? [match.id] : [];
+    });
+  }, [selectedTeacher, subjectsById, subjectsByName]);
 
   return (
     <>
       <Card className="rounded-card border-border/70 bg-card shadow-sm">
-        {/* Header */}
-
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
             <CardTitle className="flex items-center gap-2 text-xl font-semibold">
@@ -405,8 +499,6 @@ export default function TeacherList() {
               Manage teacher profiles, qualifications, experience and subjects.
             </CardDescription>
           </div>
-
-          {/* Search */}
 
           <div className="relative w-full sm:max-w-xs">
             <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -427,17 +519,13 @@ export default function TeacherList() {
           ) : isError ? (
             <TeacherErrorState
               message={
-                error instanceof Error
-                  ? error.message
-                  : "Something went wrong while fetching teachers."
+                error.message || "Something went wrong while fetching teachers."
               }
               onRetry={handleRefresh}
               isFetching={isFetching}
             />
           ) : (
             <>
-              {/* Toolbar */}
-
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-2">
                   <Badge variant="secondary" className="rounded-full px-3 py-1">
@@ -451,7 +539,10 @@ export default function TeacherList() {
                   </span>
 
                   {isFetching && (
-                    <span className="text-xs text-muted-foreground">
+                    <span
+                      className="text-xs text-muted-foreground"
+                      aria-live="polite"
+                    >
                       Updating...
                     </span>
                   )}
@@ -473,39 +564,31 @@ export default function TeacherList() {
                 </Button>
               </div>
 
-              {/* Empty State / Table */}
-
               {filteredTeachers.length === 0 ? (
                 <TeacherEmptyState isSearching={Boolean(search.trim())} />
               ) : (
                 <div className="relative max-h-[500px] w-full max-w-full overflow-auto rounded-section border border-border">
-                  <Table className="min-w-[1000px] w-full">
+                  <Table className="w-full min-w-[1000px]">
                     <TableHeader className="sticky top-0 z-10 bg-muted shadow-sm">
                       <TableRow className="hover:bg-transparent">
                         <TableHead className="min-w-44 font-semibold">
                           Teacher
                         </TableHead>
-
                         <TableHead className="min-w-52 font-semibold">
                           Email
                         </TableHead>
-
                         <TableHead className="min-w-36 font-semibold">
                           Phone
                         </TableHead>
-
-                        <TableHead className="min-w-36 font-semibold">
-                          Subject
+                        <TableHead className="min-w-44 font-semibold">
+                          Subjects
                         </TableHead>
-
                         <TableHead className="min-w-32 font-semibold">
                           Experience
                         </TableHead>
-
                         <TableHead className="min-w-40 font-semibold">
                           Qualification
                         </TableHead>
-
                         <TableHead className="w-16 text-right font-semibold">
                           Actions
                         </TableHead>
@@ -513,111 +596,113 @@ export default function TeacherList() {
                     </TableHeader>
 
                     <TableBody>
-                      {filteredTeachers.map((teacher) => (
-                        <TableRow
-                          key={teacher.id}
-                          className="transition-colors hover:bg-accent/40"
-                        >
-                          {/* Teacher Name and Avatar */}
+                      {filteredTeachers.map((teacher) => {
+                        const phone = getTeacherPhone(teacher);
+                        const subjects = resolveTeacherSubjects(
+                          teacher,
+                          subjectsById,
+                          subjectsByName,
+                        );
 
-                          <TableCell className="whitespace-nowrap font-medium">
-                            <div className="flex items-center gap-3">
-                              <TeacherAvatar teacher={teacher} />
+                        return (
+                          <TableRow
+                            key={teacher.id}
+                            className="transition-colors hover:bg-accent/40"
+                          >
+                            <TableCell className="whitespace-nowrap font-medium">
+                              <div className="flex items-center gap-3">
+                                <TeacherAvatar teacher={teacher} />
+                                <span>{teacher.name || "—"}</span>
+                              </div>
+                            </TableCell>
 
-                              <span>{teacher.name || "—"}</span>
-                            </div>
-                          </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                <Mail className="size-3.5 shrink-0" />
+                                <span className="truncate">
+                                  {teacher.email || "—"}
+                                </span>
+                              </div>
+                            </TableCell>
 
-                          {/* Email */}
+                            <TableCell className="whitespace-nowrap">
+                              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                <Phone className="size-3.5 shrink-0" />
+                                {phone || "—"}
+                              </div>
+                            </TableCell>
 
-                          <TableCell>
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                              <Mail className="size-3.5 shrink-0" />
+                            <TableCell>
+                              {subjects.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {subjects.map((sub) => (
+                                    <Badge
+                                      key={`${sub.id}-${sub.name}`}
+                                      variant="secondary"
+                                      className="text-xs font-normal"
+                                    >
+                                      {sub.name}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                  <BookOpen className="size-3.5 shrink-0" />
+                                  <span>—</span>
+                                </div>
+                              )}
+                            </TableCell>
 
-                              <span className="truncate">
-                                {teacher.email || "—"}
-                              </span>
-                            </div>
-                          </TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              <div className="flex items-center gap-2 text-sm">
+                                <BriefcaseBusiness className="size-4 text-muted-foreground" />
+                                {teacher.experienceYears ?? 0} Years
+                              </div>
+                            </TableCell>
 
-                          {/* Phone */}
+                            <TableCell>
+                              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                <GraduationCap className="size-4 shrink-0" />
+                                {teacher.qualification || "—"}
+                              </div>
+                            </TableCell>
 
-                          <TableCell className="whitespace-nowrap">
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                              <Phone className="size-3.5 shrink-0" />
-                              {teacher.phone || "—"}
-                            </div>
-                          </TableCell>
+                            <TableCell className="text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  render={
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="size-8"
+                                      aria-label={`Actions for ${teacher.name}`}
+                                    >
+                                      <MoreHorizontal className="size-4" />
+                                    </Button>
+                                  }
+                                />
 
-                          {/* Subject */}
-
-                          <TableCell>
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                              <BookOpen className="size-3.5 shrink-0" />
-
-                              <span>
-                                {normalizeSubjects(teacher.subject).join(
-                                  ", ",
-                                ) || "—"}
-                              </span>
-                            </div>
-                          </TableCell>
-
-                          {/* Experience */}
-
-                          <TableCell className="whitespace-nowrap">
-                            <div className="flex items-center gap-2 text-sm">
-                              <BriefcaseBusiness className="size-4 text-muted-foreground" />
-                              {teacher.experienceYears ?? 0} Years
-                            </div>
-                          </TableCell>
-
-                          {/* Qualification */}
-
-                          <TableCell>
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                              <GraduationCap className="size-4 shrink-0" />
-                              {teacher.qualification || "—"}
-                            </div>
-                          </TableCell>
-
-                          {/* Actions */}
-
-                          <TableCell className="text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger
-                                render={
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="size-8"
-                                    aria-label={`Actions for ${teacher.name}`}
+                                <DropdownMenuContent align="end">
+                                  <DropdownMenuItem
+                                    onClick={() => setSelectedTeacher(teacher)}
                                   >
-                                    <MoreHorizontal className="size-4" />
-                                  </Button>
-                                }
-                              />
+                                    <Pencil className="mr-2 size-4" />
+                                    Edit
+                                  </DropdownMenuItem>
 
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuItem
-                                  onClick={() => setSelectedTeacher(teacher)}
-                                >
-                                  <Pencil className="mr-2 size-4" />
-                                  Edit
-                                </DropdownMenuItem>
-
-                                <DropdownMenuItem
-                                  onClick={() => setTeacherToDelete(teacher)}
-                                  className="text-destructive focus:text-destructive"
-                                >
-                                  <Trash2 className="mr-2 size-4" />
-                                  Delete
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                                  <DropdownMenuItem
+                                    onClick={() => setTeacherToDelete(teacher)}
+                                    className="text-destructive focus:text-destructive"
+                                  >
+                                    <Trash2 className="mr-2 size-4" />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
@@ -628,7 +713,6 @@ export default function TeacherList() {
       </Card>
 
       {/* Edit Teacher Dialog */}
-
       {selectedTeacher && (
         <TeacherForm
           key={selectedTeacher.id}
@@ -636,31 +720,27 @@ export default function TeacherList() {
           hideTrigger
           initialData={{
             id: selectedTeacher.id,
-            name: selectedTeacher.name,
-            email: selectedTeacher.email,
-            phoneNumber: selectedTeacher.phone,
-
-            // Profile image mapping
+            name: selectedTeacher.name ?? "",
+            email: selectedTeacher.email ?? "",
+            phoneNumber: getTeacherPhone(selectedTeacher),
             image: getTeacherProfile(selectedTeacher) ?? null,
-            avatarFileId: selectedTeacher.avatarFileId ?? null,
-
-            subject: normalizeSubjects(selectedTeacher.subject),
-            experienceYears: selectedTeacher.experienceYears,
-            qualification: selectedTeacher.qualification,
+            avatarFileId: getTeacherAvatarFileId(selectedTeacher),
+            bio: getTeacherBio(selectedTeacher),
+            subjectIds: selectedTeacherSubjectIds,
+            newSubjects: [],
+            experienceYears: selectedTeacher.experienceYears ?? 1,
+            qualification: selectedTeacher.qualification ?? "",
           }}
           onOpenChange={(open) => {
             if (!open) {
               setSelectedTeacher(null);
             }
           }}
-          onSuccessCallback={() => {
-            setSelectedTeacher(null);
-          }}
+          onSuccessCallback={() => setSelectedTeacher(null)}
         />
       )}
 
       {/* Delete Confirmation Dialog */}
-
       <DeleteTeacherDialog
         teacher={teacherToDelete}
         isDeleting={isDeleting}

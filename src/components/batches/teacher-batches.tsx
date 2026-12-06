@@ -14,7 +14,7 @@ import {
   GraduationCap,
 } from "lucide-react";
 
-import { useMyBatches } from "@/hooks/academic/use-batch-teacher";
+import { useMyBatches } from "@/hooks/academic/use-batch-subject-teacher";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";

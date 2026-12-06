@@ -14,7 +14,6 @@ export class StudentRepository {
     return result.totalStudents;
   }
 
-  // Get active student count per batch
   async getStudentsPerBatch() {
     return db
       .select({

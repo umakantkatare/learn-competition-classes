@@ -1,211 +1,190 @@
-
 "use server";
 
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
-
-import {
-  AuthorizationError,
-  getSession,
-  requireAdmin,
-} from "@/lib/authorize";
-
+import { z } from "zod";
+import { APIError } from "better-auth/api";
+import { getCurrentUser } from "@/lib/authorize";
+import { ROLES } from "@/lib/permissions";
 import { ManagerService } from "@/server/services/academic/manager-service";
-
 import {
   createManagerSchema,
   updateManagerProfileSchema,
+  updateOwnManagerProfileSchema,
 } from "@/validations/academic/manager-validations";
-
-import type { z } from "zod";
-
-import { createManagerAuthUser } from "@/helper/createManagerAuthUser";
+import {
+  createManagerAuthUser,
+  deleteManagerAuthUser,
+} from "@/helper/createManagerAuthUser";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const managerService = new ManagerService();
 
-// ============================================
-// ACTION RESULT
-// ============================================
+const uuidSchema = z.string().trim().uuid("Invalid manager profile ID.");
+const userIdSchema = z.string().trim().min(1, "User ID is required.");
 
-type ActionResult<T = unknown> =
-  | {
-      success: true;
-      data?: T;
-      message?: string;
-    }
-  | {
-      success: false;
-      error: string;
-      code?: string;
-    };
+// ---------------------------------------------
+// Helpers
+// ---------------------------------------------
 
-// ============================================
-// ERROR HANDLING
-// ============================================
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof AuthorizationError) {
-    return error.message;
-  }
-
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "An unexpected error occurred. Please try again.";
-}
-
-function handleError(error: unknown): ActionResult {
-  if (error instanceof AuthorizationError) {
+function handleManagerActionError<T = never>(error: unknown): ActionResult<T> {
+  if (error instanceof APIError) {
     return {
       success: false,
-      code: error.code,
+      code: error.body?.code ?? "AUTH_ERROR",
+      message: error.message,
       error: error.message,
+      status: error.statusCode,
     };
   }
 
-  return {
-    success: false,
-    error: getErrorMessage(error),
-  };
+  return handleActionError<T>(error);
 }
 
-// ============================================
-// COMMON RESPONSES
-// ============================================
+async function authorizeAdminAction(): Promise<ActionResult<never> | null> {
+  const user = await getCurrentUser();
 
-function unauthorized(): ActionResult {
-  return {
-    success: false,
-    code: "UNAUTHORIZED",
-    error: "Authentication is required. Please log in.",
-  };
+  if (!user) {
+    return {
+      success: false,
+      code: "UNAUTHORIZED",
+      error: "Authentication is required. Please log in.",
+      message: "Authentication is required. Please log in.",
+      status: 401,
+    };
+  }
+
+  if (user.role !== ROLES.ADMIN) {
+    return {
+      success: false,
+      code: "FORBIDDEN",
+      error: "Only administrators can perform this action.",
+      message: "Only administrators can perform this action.",
+      status: 403,
+    };
+  }
+
+  return null;
 }
 
-function forbidden(): ActionResult {
-  return {
-    success: false,
-    code: "FORBIDDEN",
-    error: "You do not have permission to perform this action.",
-  };
+function revalidateManagerPaths(id?: string): void {
+  revalidatePath("/admin/managers");
+  if (id) {
+    revalidatePath(`/admin/managers/${id}`);
+  }
 }
 
-function validationError(message: string): ActionResult {
-  return {
-    success: false,
-    code: "VALIDATION_ERROR",
-    error: message,
-  };
-}
-
-function isValidId(id: string): boolean {
-  return typeof id === "string" && id.trim().length > 0;
-}
-
-// ============================================
-// 1. CREATE MANAGER — ADMIN ONLY
-// ============================================
+// ---------------------------------------------
+// 1. Create Manager (Admin only)
+// ---------------------------------------------
 
 export async function createManagerAction(
   formData: z.input<typeof createManagerSchema>,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<ManagerService["createManager"]>>>> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    const parsed = createManagerSchema.safeParse(formData);
-
-    if (!parsed.success) {
-      return validationError(
-        parsed.error.issues[0]?.message ?? "Invalid manager details.",
-      );
-    }
-
+    const validatedData = createManagerSchema.parse(formData);
     const requestHeaders = await headers();
 
-    const result = await managerService.createManager(parsed.data, {
+    const result = await managerService.createManager(validatedData, {
       createAuthUser: (input) =>
         createManagerAuthUser({
           ...input,
           headers: requestHeaders,
         }),
+      deleteAuthUser: deleteManagerAuthUser,
     });
 
-    revalidatePath("/admin/managers");
+    revalidateManagerPaths();
 
     return {
       success: true,
       data: result,
       message: "Manager created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 2. UPDATE MANAGER — ADMIN ONLY
-// ============================================
+// ---------------------------------------------
+// 2. Update Manager Profile (Admin only)
+// ---------------------------------------------
 
 export async function updateManagerProfileAction(
   id: string,
   formData: z.input<typeof updateManagerProfileSchema>,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<ManagerService["updateManagerProfile"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    if (!isValidId(id)) {
-      return validationError("Manager profile ID is required.");
-    }
-
-    const parsed = updateManagerProfileSchema.safeParse(formData);
-
-    if (!parsed.success) {
-      return validationError(
-        parsed.error.issues[0]?.message ?? "Invalid manager details.",
-      );
-    }
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateManagerProfileSchema.parse(formData);
 
     const updatedProfile = await managerService.updateManagerProfile(
-      id,
-      parsed.data,
+      validatedId,
+      validatedData,
     );
 
-    revalidatePath("/admin/managers");
-    revalidatePath(`/admin/managers/${id}`);
+    revalidateManagerPaths(validatedId);
 
     return {
       success: true,
       data: updatedProfile,
       message: "Manager profile updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 3. UPDATE OWN PROFILE — MANAGER ONLY
-// ============================================
+// ---------------------------------------------
+// 3. Update Own Profile (Manager only)
+// ---------------------------------------------
 
 export async function updateOwnManagerProfileAction(
-  formData: z.input<
-    typeof import("@/validations/academic/manager-validations").updateOwnManagerProfileSchema
-  >,
-): Promise<ActionResult> {
+  formData: z.input<typeof updateOwnManagerProfileSchema>,
+): Promise<
+  ActionResult<Awaited<ReturnType<ManagerService["updateOwnProfile"]>>>
+> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user) {
-      return unauthorized();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "Authentication is required. Please log in.",
+        message: "Authentication is required. Please log in.",
+        status: 401,
+      };
     }
 
-    if (session.user.role !== "manager") {
-      return forbidden();
+    if (user.role !== ROLES.MANAGER) {
+      return {
+        success: false,
+        code: "FORBIDDEN",
+        error: "You do not have permission to perform this action.",
+        message: "You do not have permission to perform this action.",
+        status: 403,
+      };
     }
+
+    const validatedData = updateOwnManagerProfileSchema.parse(formData);
 
     const updatedUser = await managerService.updateOwnProfile(
-      session.user.id,
-      formData,
+      user.id,
+      validatedData,
     );
 
     revalidatePath("/manager/profile");
@@ -215,99 +194,122 @@ export async function updateOwnManagerProfileAction(
       success: true,
       data: updatedUser,
       message: "Your profile has been updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 4. GET MANAGER PROFILE BY USER ID
-// ADMIN OR PROFILE OWNER
-// ============================================
+// ---------------------------------------------
+// 4. Get Manager Profile by User ID (Admin or Owner)
+// ---------------------------------------------
 
 export async function getManagerProfileByUserIdAction(
   userId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<ManagerService["getProfileByUserId"]>>>
+> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user) {
-      return unauthorized();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "Authentication is required. Please log in.",
+        message: "Authentication is required. Please log in.",
+        status: 401,
+      };
     }
 
-    if (!isValidId(userId)) {
-      return validationError("User ID is required.");
-    }
+    const validatedUserId = userIdSchema.parse(userId);
 
-    const isAdmin = session.user.role === "admin";
-    const isOwner =
-      session.user.role === "manager" &&
-      session.user.id === userId;
+    const isAdmin = user.role === ROLES.ADMIN;
+    const isOwner = user.role === ROLES.MANAGER && user.id === validatedUserId;
 
     if (!isAdmin && !isOwner) {
-      return forbidden();
+      return {
+        success: false,
+        code: "FORBIDDEN",
+        error: "You do not have permission to access this profile.",
+        message: "You do not have permission to access this profile.",
+        status: 403,
+      };
     }
 
-    const profile = await managerService.getProfileByUserId(userId);
+    const profile = await managerService.getProfileByUserId(validatedUserId);
 
     return {
       success: true,
       data: profile,
       message: "Manager profile retrieved successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 5. GET MANAGER PROFILE BY PROFILE ID
-// ADMIN OR PROFILE OWNER
-// ============================================
+// ---------------------------------------------
+// 5. Get Manager Profile by Profile ID (Admin or Owner)
+// ---------------------------------------------
 
 export async function getManagerProfileByIdAction(
   id: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<ManagerService["getProfileById"]>>>
+> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user) {
-      return unauthorized();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "Authentication is required. Please log in.",
+        message: "Authentication is required. Please log in.",
+        status: 401,
+      };
     }
 
-    if (!isValidId(id)) {
-      return validationError("Manager profile ID is required.");
-    }
+    const validatedId = uuidSchema.parse(id);
+    const profile = await managerService.getProfileById(validatedId);
 
-    const profile = await managerService.getProfileById(id);
-
-    const isAdmin = session.user.role === "admin";
-    const isOwner =
-      session.user.role === "manager" &&
-      profile.userId === session.user.id;
+    const isAdmin = user.role === ROLES.ADMIN;
+    const isOwner = user.role === ROLES.MANAGER && profile.userId === user.id;
 
     if (!isAdmin && !isOwner) {
-      return forbidden();
+      return {
+        success: false,
+        code: "FORBIDDEN",
+        error: "You do not have permission to access this profile.",
+        message: "You do not have permission to access this profile.",
+        status: 403,
+      };
     }
 
     return {
       success: true,
       data: profile,
       message: "Manager profile retrieved successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 6. GET ALL MANAGERS — ADMIN ONLY
-// ============================================
+// ---------------------------------------------
+// 6. Get All Managers (Admin only)
+// ---------------------------------------------
 
-export async function getAllManagerProfilesAction(): Promise<ActionResult> {
+export async function getAllManagerProfilesAction(): Promise<
+  ActionResult<Awaited<ReturnType<ManagerService["getAllManagers"]>>>
+> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
     const profiles = await managerService.getAllManagers();
 
@@ -315,424 +317,36 @@ export async function getAllManagerProfilesAction(): Promise<ActionResult> {
       success: true,
       data: profiles,
       message: "Managers retrieved successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
 
-// ============================================
-// 7. DELETE MANAGER — ADMIN ONLY
-// ============================================
+// ---------------------------------------------
+// 7. Delete Manager Profile (Admin only)
+// ---------------------------------------------
 
 export async function deleteManagerProfileAction(
   id: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<ManagerService["deleteProfile"]>>>> {
   try {
-    await requireAdmin();
+    const authError = await authorizeAdminAction();
+    if (authError) return authError;
 
-    if (!isValidId(id)) {
-      return validationError("Manager profile ID is required.");
-    }
+    const validatedId = uuidSchema.parse(id);
+    const deletedProfile = await managerService.deleteProfile(validatedId);
 
-    const deletedProfile = await managerService.deleteProfile(id);
-
-    revalidatePath("/admin/managers");
-    revalidatePath(`/admin/managers/${id}`);
+    revalidateManagerPaths(validatedId);
 
     return {
       success: true,
       data: deletedProfile,
       message: "Manager profile deleted successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerActionError(error);
   }
 }
-
-
-// "use server";
-
-// import { revalidatePath } from "next/cache";
-// import { z } from "zod";
-
-// import { AuthorizationError, getSession, requireAdmin } from "@/lib/authorize";
-
-// import { ManagerService } from "@/server/services/academic/manager-service";
-
-// import {
-//   createManagerSchema,
-//   updateManagerProfileSchema,
-//   updateOwnManagerProfileSchema,
-// } from "@/validations/academic/manager-validations";
-// import { createManagerAuthUser } from "@/helper/createManagerAuthUser";
-// import { headers } from "next/headers";
-
-// const managerService = new ManagerService();
-
-// type ActionResult<T = unknown> =
-//   | {
-//       success: true;
-//       data?: T;
-//       message?: string;
-//     }
-//   | {
-//       success: false;
-//       error: string;
-//       code?: string;
-//     };
-
-// function getErrorMessage(error: unknown): string {
-//   if (error instanceof z.ZodError) {
-//     return error.issues[0]?.message ?? "Invalid input.";
-//   }
-
-//   if (error instanceof AuthorizationError) {
-//     return error.message;
-//   }
-
-//   if (error instanceof Error) {
-//     return error.message;
-//   }
-
-//   return "An unexpected error occurred. Please try again.";
-// }
-
-// function handleError(error: unknown): ActionResult {
-//   if (error instanceof AuthorizationError) {
-//     return {
-//       success: false,
-//       code: error.code,
-//       error: error.message,
-//     };
-//   }
-
-//   return {
-//     success: false,
-//     error: getErrorMessage(error),
-//   };
-// }
-
-// function unauthorized(): ActionResult {
-//   return {
-//     success: false,
-//     code: "UNAUTHORIZED",
-//     error: "Authentication is required. Please log in.",
-//   };
-// }
-
-// function forbidden(): ActionResult {
-//   return {
-//     success: false,
-//     code: "FORBIDDEN",
-//     error: "You do not have permission to perform this action.",
-//   };
-// }
-
-// function validationError(message: string): ActionResult {
-//   return {
-//     success: false,
-//     code: "VALIDATION_ERROR",
-//     error: message,
-//   };
-// }
-
-// /**
-//  * 1. Create Manager — Admin only.
-//  *
-//  * Creates a Better Auth user and manager profile,
-//  * then sends the temporary-password email.
-//  *
-//  * Email OTP verification is not required.
-//  */
-// // export async function createManagerAction(
-// //   formData: z.input<typeof createManagerSchema>,
-// //   dependencies: {
-// //     createAuthUser: (input: {
-// //       name: string;
-// //       email: string;
-// //       password: string;
-// //       phoneNumber: string;
-// //       image?: string | null;
-// //       avatarFileId?: string | null;
-// //     }) => Promise<{
-// //       id: string;
-// //       name: string;
-// //       email: string;
-// //     }>;
-// //   },
-// // ): Promise<ActionResult> {
-// //   try {
-// //     await requireAdmin();
-
-// //     const parsed = createManagerSchema.safeParse(formData);
-
-// //     if (!parsed.success) {
-// //       return validationError(
-// //         parsed.error.issues[0]?.message ?? "Invalid manager details.",
-// //       );
-// //     }
-
-// //     const result = await managerService.createManager(
-// //       parsed.data,
-// //       dependencies,
-// //     );
-
-// //     revalidatePath("/admin/managers");
-
-// //     return {
-// //       success: true,
-// //       data: result,
-// //       message: "Manager created successfully.",
-// //     };
-// //   } catch (error: unknown) {
-// //     return handleError(error);
-// //   }
-// // }
-
-// export async function createManagerAction(
-//   formData: import("zod").input<typeof createManagerSchema>,
-// ): Promise<ActionResult> {
-//   try {
-//     await requireAdmin();
-
-//     const parsed = createManagerSchema.safeParse(formData);
-
-//     if (!parsed.success) {
-//       return validationError(
-//         parsed.error.issues[0]?.message ?? "Invalid manager details.",
-//       );
-//     }
-
-//     const requestHeaders = await headers();
-
-//     const result = await managerService.createManager(parsed.data, {
-//       createAuthUser: (input) =>
-//         createManagerAuthUser({
-//           ...input,
-//           headers: requestHeaders,
-//         }),
-//     });
-
-//     revalidatePath("/admin/managers");
-
-//     return {
-//       success: true,
-//       data: result,
-//       message: "Manager created successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 2. Update Manager Employee Code — Admin only.
-//  */
-// export async function updateManagerProfileAction(
-//   id: string,
-//   formData: z.input<typeof updateManagerProfileSchema>,
-// ): Promise<ActionResult> {
-//   try {
-//     await requireAdmin();
-
-//     if (!id?.trim()) {
-//       return validationError("Manager profile ID is required.");
-//     }
-
-//     const parsed = updateManagerProfileSchema.safeParse(formData);
-
-//     if (!parsed.success) {
-//       return validationError(
-//         parsed.error.issues[0]?.message ?? "Invalid manager details.",
-//       );
-//     }
-
-//     const updatedProfile = await managerService.updateManagerProfile(
-//       id,
-//       parsed.data,
-//     );
-
-//     revalidatePath("/admin/managers");
-//     revalidatePath(`/admin/managers/${id}`);
-
-//     return {
-//       success: true,
-//       data: updatedProfile,
-//       message: "Manager profile updated successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 3. Update Own Profile — Authenticated Manager.
-//  *
-//  * The user ID comes from the server-side session.
-//  */
-// export async function updateOwnManagerProfileAction(
-//   formData: z.input<typeof updateOwnManagerProfileSchema>,
-// ): Promise<ActionResult> {
-//   try {
-//     const session = await getSession();
-
-//     if (!session?.user) {
-//       return unauthorized();
-//     }
-
-//     if (session.user.role !== "manager") {
-//       return forbidden();
-//     }
-
-//     const parsed = updateOwnManagerProfileSchema.safeParse(formData);
-
-//     if (!parsed.success) {
-//       return validationError(
-//         parsed.error.issues[0]?.message ?? "Invalid profile details.",
-//       );
-//     }
-
-//     const updatedUser = await managerService.updateOwnProfile(
-//       session.user.id,
-//       parsed.data,
-//     );
-
-//     revalidatePath("/manager/profile");
-//     revalidatePath("/manager/dashboard");
-
-//     return {
-//       success: true,
-//       data: updatedUser,
-//       message: "Your profile has been updated successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 4. Get Manager Profile by User ID.
-//  *
-//  * Admin or the same manager.
-//  */
-// export async function getManagerProfileByUserIdAction(
-//   userId: string,
-// ): Promise<ActionResult> {
-//   try {
-//     const session = await getSession();
-
-//     if (!session?.user) {
-//       return unauthorized();
-//     }
-
-//     if (!userId?.trim()) {
-//       return validationError("User ID is required.");
-//     }
-
-//     const isAdmin = session.user.role === "admin";
-//     const isOwner = session.user.id === userId;
-
-//     if (!isAdmin && !isOwner) {
-//       return forbidden();
-//     }
-
-//     const profile = await managerService.getProfileByUserId(userId);
-
-//     return {
-//       success: true,
-//       data: profile,
-//       message: "Manager profile retrieved successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 5. Get Manager Profile by Profile ID.
-//  *
-//  * Admin or the profile owner.
-//  */
-// export async function getManagerProfileByIdAction(
-//   id: string,
-// ): Promise<ActionResult> {
-//   try {
-//     const session = await getSession();
-
-//     if (!session?.user) {
-//       return unauthorized();
-//     }
-
-//     if (!id?.trim()) {
-//       return validationError("Manager profile ID is required.");
-//     }
-
-//     const profile = await managerService.getProfileById(id);
-
-//     const isAdmin = session.user.role === "admin";
-//     const isOwner = profile.userId === session.user.id;
-
-//     if (!isAdmin && !isOwner) {
-//       return forbidden();
-//     }
-
-//     return {
-//       success: true,
-//       data: profile,
-//       message: "Manager profile retrieved successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 6. Get All Managers — Admin only.
-//  */
-// export async function getAllManagerProfilesAction(): Promise<ActionResult> {
-//   try {
-//     await requireAdmin();
-
-//     const profiles = await managerService.getAllManagers();
-
-//     return {
-//       success: true,
-//       data: profiles,
-//       message: "Managers retrieved successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }
-
-// /**
-//  * 7. Delete Manager Profile — Admin only.
-//  *
-//  * Deletes only the manager profile.
-//  * It does not delete or deactivate the Better Auth user.
-//  */
-// export async function deleteManagerProfileAction(
-//   id: string,
-// ): Promise<ActionResult> {
-//   try {
-//     await requireAdmin();
-
-//     if (!id?.trim()) {
-//       return validationError("Manager profile ID is required.");
-//     }
-
-//     const deletedProfile = await managerService.deleteProfile(id);
-
-//     revalidatePath("/admin/managers");
-//     revalidatePath(`/admin/managers/${id}`);
-
-//     return {
-//       success: true,
-//       data: deletedProfile,
-//       message: "Manager profile deleted successfully.",
-//     };
-//   } catch (error: unknown) {
-//     return handleError(error);
-//   }
-// }

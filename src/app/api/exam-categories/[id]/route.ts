@@ -1,54 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-
 import { ExamCategoryService } from "@/server/services/academic/exam-category-service";
 import { updateExamCategorySchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const examCategoryService = new ExamCategoryService();
+const uuidSchema = z.string().trim().uuid("Invalid category ID.");
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-function errorResponse(error: unknown, fallback: string) {
-  if (error instanceof z.ZodError) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error.issues[0]?.message ?? "Invalid input.",
-      },
-      { status: 400 },
-    );
-  }
-
-  console.error(fallback, error);
-
-  return NextResponse.json(
-    { success: false, error: fallback },
-    { status: 500 },
-  );
-}
-
 // GET /api/exam-categories/:id
 export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
-    const { id } = await params;
-
-    if (!id?.trim()) {
-      return NextResponse.json(
-        { success: false, error: "ID is required." },
-        { status: 400 },
-      );
-    }
-
+    const id = uuidSchema.parse((await params).id);
     const category = await examCategoryService.getCategoryById(id);
 
-    if (!category || !category.isActive) {
-      return NextResponse.json(
-        { success: false, error: "Exam category not found." },
-        { status: 404 },
-      );
+    // Inactive category sirf admin/manager ko dikhegi
+    if (!category.isActive) {
+      const access = await requireAdminOrManager();
+
+      if (!access.authorized) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "NOT_FOUND",
+            message: "Exam category not found.",
+            error: "Exam category not found.",
+          },
+          { status: 404 },
+        );
+      }
     }
 
     return NextResponse.json(
@@ -56,7 +40,7 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
       { status: 200 },
     );
   } catch (error: unknown) {
-    return errorResponse(error, "Failed to fetch exam category.");
+    return handleApiError(error);
   }
 }
 
@@ -66,43 +50,24 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to update exam categories.";
+
       return NextResponse.json(
-        {
-          success: false,
-          error:
-            access.status === 401
-              ? "Authentication required."
-              : "You do not have permission to update exam categories.",
-        },
+        { success: false, message, error: message },
         { status: access.status },
       );
     }
 
-    const { id } = await params;
-
-    if (!id?.trim()) {
-      return NextResponse.json(
-        { success: false, error: "ID is required." },
-        { status: 400 },
-      );
-    }
-
+    const id = uuidSchema.parse((await params).id);
     const body: unknown = await req.json();
-    const validationResult = updateExamCategorySchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: validationResult.error.issues[0]?.message ?? "Invalid input.",
-        },
-        { status: 400 },
-      );
-    }
+    const validatedData = updateExamCategorySchema.parse(body);
 
     const updatedCategory = await examCategoryService.updateCategory(
       id,
-      validationResult.data,
+      validatedData,
     );
 
     return NextResponse.json(
@@ -114,46 +79,28 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       { status: 200 },
     );
   } catch (error: unknown) {
-    if (error instanceof SyntaxError) {
-      return NextResponse.json(
-        { success: false, error: "Invalid JSON body." },
-        { status: 400 },
-      );
-    }
-
-    return errorResponse(error, "Failed to update exam category.");
+    return handleApiError(error);
   }
 }
 
-// DELETE /api/exam-categories/:id
-// Soft delete: deactivate the category.
+// DELETE /api/exam-categories/:id (Soft delete)
 export async function DELETE(_req: NextRequest, { params }: RouteContext) {
   try {
     const access = await requireAdminOrManager();
 
     if (!access.authorized) {
+      const message =
+        access.status === 401
+          ? "Authentication required."
+          : "You do not have permission to deactivate exam categories.";
+
       return NextResponse.json(
-        {
-          success: false,
-          error:
-            access.status === 401
-              ? "Authentication required."
-              : "You do not have permission to deactivate exam categories.",
-        },
+        { success: false, message, error: message },
         { status: access.status },
       );
     }
 
-    const { id } = await params;
-
-    if (!id?.trim()) {
-      return NextResponse.json(
-        { success: false, error: "ID is required." },
-        { status: 400 },
-      );
-    }
-
-    // Prefer the dedicated service method if available.
+    const id = uuidSchema.parse((await params).id);
     const deactivatedCategory =
       await examCategoryService.deactivateCategory(id);
 
@@ -166,6 +113,6 @@ export async function DELETE(_req: NextRequest, { params }: RouteContext) {
       { status: 200 },
     );
   } catch (error: unknown) {
-    return errorResponse(error, "Failed to deactivate exam category.");
+    return handleApiError(error);
   }
 }

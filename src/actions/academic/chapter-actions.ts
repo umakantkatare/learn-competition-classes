@@ -1,189 +1,180 @@
 "use server";
 
-import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
-import { auth } from "@/lib/auth";
+import { requireAdminOrManager } from "@/lib/authorize";
 import { ChapterService } from "@/server/services/academic/chapter-service";
 import {
   createChapterSchema,
   updateChapterSchema,
 } from "@/validations/academic/academic-validations";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const chapterService = new ChapterService();
+const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+function revalidateChapterPaths(
+  chapterId?: string,
+  subjectIds: (string | undefined)[] = [],
+) {
+  revalidatePath("/admin/chapters");
+  revalidatePath("/manager/chapters");
+  revalidatePath("/admin/lectures");
+  revalidatePath("/manager/lectures");
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
+  if (chapterId) {
+    revalidatePath(`/admin/chapters/${chapterId}`);
+    revalidatePath(`/manager/chapters/${chapterId}`);
   }
 
-  if (error instanceof Error) {
-    return error.message;
+  for (const subjectId of new Set(subjectIds.filter(Boolean))) {
+    revalidatePath(`/admin/subjects/${subjectId}`);
+    revalidatePath(`/manager/subjects/${subjectId}`);
+  }
+}
+
+async function authorizeChapterAction(): Promise<ActionResult<never> | null> {
+  const authorization = await requireAdminOrManager();
+
+  if (!authorization.authorized) {
+    return {
+      success: false,
+      code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authorization.error ?? "Authorization failed.",
+      message: authorization.message,
+      status: authorization.status,
+    };
   }
 
-  return "An unexpected error occurred.";
+  return null;
 }
 
-async function requireAdminOrManager(): Promise<boolean> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  return ["ADMIN", "MANAGER"].includes(session?.user?.role ?? "");
-}
-
-// 1. Create Chapter
+// 1. Create Chapter (Admin / Manager)
 export async function createChapterAction(
-  formData: z.infer<typeof createChapterSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof createChapterSchema>,
+): Promise<ActionResult<Awaited<ReturnType<ChapterService["createChapter"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
 
-    const parsed = createChapterSchema.safeParse(formData);
+    const validatedData = createChapterSchema.parse(formData);
+    const chapter = await chapterService.createChapter(validatedData);
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    const chapter = await chapterService.createChapter(parsed.data);
-
-    revalidatePath("/admin/chapters");
-    revalidatePath(`/admin/subjects/${chapter.subjectId}`);
-    revalidatePath("/admin/lectures");
+    revalidateChapterPaths(chapter.id, [chapter.subjectId]);
 
     return {
       success: true,
       data: chapter,
       message: "Chapter created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 2. Update Chapter
+// 2. Update Chapter (Admin / Manager)
 export async function updateChapterAction(
   id: string,
-  formData: z.infer<typeof updateChapterSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof updateChapterSchema>,
+): Promise<ActionResult<Awaited<ReturnType<ChapterService["updateChapter"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
+
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateChapterSchema.parse(formData);
+
+    // Purana subjectId sirf tab fetch karo jab subjectId update ho raha ho
+    let previousSubjectId: string | undefined;
+    if (validatedData.subjectId !== undefined) {
+      const existingChapter = await chapterService.getChapterById(validatedId);
+      previousSubjectId = existingChapter.subjectId;
     }
 
-    if (!id?.trim()) {
-      return { success: false, error: "Chapter ID is required." };
-    }
+    const updatedChapter = await chapterService.updateChapter(
+      validatedId,
+      validatedData,
+    );
 
-    const parsed = updateChapterSchema.safeParse(formData);
-
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    // Capture old subject before updating.
-    const existingChapter = await chapterService.getChapterById(id);
-
-    const updatedChapter = await chapterService.updateChapter(id, parsed.data);
-
-    revalidatePath("/admin/chapters");
-    revalidatePath(`/admin/chapters/${id}`);
-    revalidatePath(`/admin/subjects/${existingChapter.subjectId}`);
-    revalidatePath(`/admin/subjects/${updatedChapter.subjectId}`);
-    revalidatePath("/admin/lectures");
+    revalidateChapterPaths(validatedId, [
+      previousSubjectId,
+      updatedChapter.subjectId,
+    ]);
 
     return {
       success: true,
       data: updatedChapter,
       message: "Chapter updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 3. Get Chapters by Subject
+// 3. Get Chapters by Subject (Admin / Manager)
 export async function getChaptersBySubjectAction(
   subjectId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<ChapterService["getChaptersBySubject"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
 
-    if (!subjectId?.trim()) {
-      return { success: false, error: "Subject ID is required." };
-    }
+    const validatedSubjectId = uuidSchema.parse(subjectId);
+    const chapters =
+      await chapterService.getChaptersBySubject(validatedSubjectId);
 
-    const chapters = await chapterService.getChaptersBySubject(subjectId);
-
-    return { success: true, data: chapters };
+    return { success: true, data: chapters, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 4. Get Chapter by ID
-export async function getChapterByIdAction(id: string): Promise<ActionResult> {
+// 4. Get Chapter by ID (Admin / Manager)
+export async function getChapterByIdAction(
+  id: string,
+): Promise<
+  ActionResult<Awaited<ReturnType<ChapterService["getChapterById"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Chapter ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const chapter = await chapterService.getChapterById(validatedId);
 
-    const chapter = await chapterService.getChapterById(id);
-
-    return { success: true, data: chapter };
+    return { success: true, data: chapter, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 5. Delete Chapter
-export async function deleteChapterAction(id: string): Promise<ActionResult> {
+// 5. Delete Chapter (Admin / Manager)
+export async function deleteChapterAction(
+  id: string,
+): Promise<ActionResult<Awaited<ReturnType<ChapterService["deleteChapter"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Chapter ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const deletedChapter = await chapterService.deleteChapter(validatedId);
 
-    // Fetch first to retain the subject ID for cache invalidation.
-    const chapter = await chapterService.getChapterById(id);
-
-    await chapterService.deleteChapter(id);
-
-    revalidatePath("/admin/chapters");
-    revalidatePath(`/admin/chapters/${id}`);
-    revalidatePath(`/admin/subjects/${chapter.subjectId}`);
-    revalidatePath("/admin/lectures");
+    revalidateChapterPaths(validatedId, [deletedChapter.subjectId]);
 
     return {
       success: true,
+      data: deletedChapter,
       message: "Chapter deleted successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }

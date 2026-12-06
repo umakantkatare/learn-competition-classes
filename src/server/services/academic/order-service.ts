@@ -2,17 +2,18 @@ import "server-only";
 
 import {
   OrderRepository,
+  type DbExecutor,
   type NewOrder,
 } from "@/server/repositories/academic/order-repository";
 import { BatchRepository } from "@/server/repositories/academic/batch-repository";
 import { EnrollmentRepository } from "@/server/repositories/academic/enrollment-repository";
-
+import { AppError, getPgError } from "@/helper/errors/app-error";
 import { razorpay, razorpayKeyId } from "@/lib/razorpay";
-
 import {
   createOrderSchema,
-  OrderStatus,
+  type OrderStatus,
 } from "@/validations/academic/order-validation";
+
 type CreateOrderParams = {
   userId: string;
   batchId: string;
@@ -27,86 +28,131 @@ type CreateOrderResult = {
 };
 
 export class OrderService {
-  private readonly orderRepo: OrderRepository;
-  private readonly batchRepo: BatchRepository;
-  private readonly enrollmentRepo: EnrollmentRepository;
+  constructor(
+    private readonly orderRepo = new OrderRepository(),
+    private readonly batchRepo = new BatchRepository(),
+    private readonly enrollmentRepo = new EnrollmentRepository(),
+  ) {}
 
-  constructor() {
-    this.orderRepo = new OrderRepository();
-    this.batchRepo = new BatchRepository();
-    this.enrollmentRepo = new EnrollmentRepository();
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
+
+    if (pgError?.code === "23505") {
+      throw new AppError(
+        "An order with this Razorpay order ID already exists.",
+        409,
+        "DUPLICATE_RAZORPAY_ORDER",
+      );
+    }
+
+    if (pgError?.code === "23503") {
+      throw new AppError(
+        "Invalid user or batch reference.",
+        400,
+        "INVALID_REFERENCE",
+      );
+    }
+
+    throw error;
   }
 
   async createOrder(data: CreateOrderParams): Promise<CreateOrderResult> {
     const { userId, batchId } = data;
 
-    if (!userId || !batchId) {
-      throw new Error("User ID and batch ID are required.");
+    // Parallel read (1 roundtrip)
+    const [batchItem, existingEnrollment] = await Promise.all([
+      this.batchRepo.findById(batchId),
+      this.enrollmentRepo.checkEnrollment(userId, batchId),
+    ]);
+
+    if (!batchItem) {
+      throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
     }
 
-    const batch = await this.batchRepo.findById(batchId);
-
-    if (!batch) {
-      throw new Error("Batch not found.");
+    if (!batchItem.isPublished) {
+      throw new AppError(
+        "This batch is not available for purchase.",
+        400,
+        "BATCH_UNPUBLISHED",
+        "batchId",
+      );
     }
 
-    if (!batch.isPublished) {
-      throw new Error("This batch is not available for purchase.");
+    if (batchItem.status === "COMPLETED") {
+      throw new AppError(
+        "This batch has already ended and is no longer available for purchase.",
+        400,
+        "BATCH_COMPLETED",
+        "batchId",
+      );
     }
 
-    const enrollment = await this.enrollmentRepo.checkEnrollment(
-      userId,
-      batchId,
-    );
-
-    if (enrollment?.status === "ACTIVE") {
-      throw new Error("User is already enrolled in this batch.");
+    if (batchItem.isFree) {
+      throw new AppError(
+        "This is a free batch. Please enroll directly without payment.",
+        400,
+        "FREE_BATCH",
+        "batchId",
+      );
     }
 
-    const originalPrice = Number(batch.originalPrice);
-
-    if (!Number.isFinite(originalPrice) || originalPrice <= 0) {
-      throw new Error("Original batch price is invalid.");
+    if (existingEnrollment?.status === "ACTIVE") {
+      throw new AppError(
+        "You are already enrolled in this batch.",
+        409,
+        "ALREADY_ENROLLED",
+        "batchId",
+      );
     }
 
-    const discountPrice =
-      batch.discountPrice == null ? null : Number(batch.discountPrice);
+    const originalPrice = Number(batchItem.originalPrice);
+    const discountPrice = Number(batchItem.discountPrice);
 
     if (
-      discountPrice !== null &&
-      (!Number.isFinite(discountPrice) ||
-        discountPrice <= 0 ||
-        discountPrice > originalPrice)
+      !Number.isFinite(originalPrice) ||
+      !Number.isFinite(discountPrice) ||
+      discountPrice <= 0 ||
+      discountPrice > originalPrice
     ) {
-      throw new Error("Discount batch price is invalid.");
+      throw new AppError(
+        "Batch pricing is invalid and cannot be processed.",
+        400,
+        "INVALID_BATCH_PRICE",
+      );
     }
 
-    const amount = discountPrice ?? originalPrice;
+    const amountInPaise = Math.round(discountPrice * 100);
 
-    const amountInPaise = Math.round(amount * 100);
-    console.log("type of amout-paise", typeof(amountInPaise));
-
-    if (!Number.isSafeInteger(amountInPaise) || amountInPaise <= 0) {
-      throw new Error("Batch price cannot be processed.");
-    }
-
-    if (Math.abs(amount * 100 - amountInPaise) > 1e-7) {
-      throw new Error("Batch price must have at most two decimal places.");
+    if (
+      !Number.isSafeInteger(amountInPaise) ||
+      amountInPaise <= 0 ||
+      Math.abs(discountPrice * 100 - amountInPaise) > 1e-7
+    ) {
+      throw new AppError(
+        "Batch price cannot be processed.",
+        400,
+        "INVALID_AMOUNT",
+      );
     }
 
     const validatedOrder = createOrderSchema.parse({
       userId,
       batchId,
-      amount: amount.toFixed(2),
+      amount: discountPrice.toFixed(2),
       status: "PENDING",
     });
 
-    const localOrder = await this.orderRepo.create({
-      userId: validatedOrder.userId,
-      batchId: validatedOrder.batchId,
-      amount: validatedOrder.amount,
-      status: validatedOrder.status,
-    } satisfies NewOrder);
+    let localOrder;
+    try {
+      localOrder = await this.orderRepo.create({
+        userId: validatedOrder.userId,
+        batchId: validatedOrder.batchId,
+        amount: validatedOrder.amount,
+        status: validatedOrder.status,
+      } satisfies NewOrder);
+    } catch (error) {
+      this.handleDbError(error);
+    }
 
     let razorpayOrderCreated = false;
 
@@ -129,113 +175,98 @@ export class OrderService {
       });
 
       if (!updatedOrder) {
-        throw new Error(
-          "Razorpay order was created, but local order synchronization failed.",
+        throw new AppError(
+          "Order synchronization failed. Please contact support.",
+          500,
+          "ORDER_SYNC_FAILED",
         );
       }
 
       return {
         id: updatedOrder.id,
-        amount: amount.toFixed(2),
+        amount: validatedOrder.amount,
         currency: "INR",
         razorpayOrderId: razorpayOrder.id,
         keyId: razorpayKeyId,
       };
     } catch (error) {
-      console.error(
-        razorpayOrderCreated
-          ? "Razorpay order created, but local synchronization failed."
-          : "Razorpay order creation failed or its outcome is uncertain.",
-        {
-          localOrderId: localOrder.id,
-          error,
-        },
-      );
+      // Agar Razorpay order create hi nahi hua, toh local order ko FAILED mark karo
+      if (!razorpayOrderCreated) {
+        await this.orderRepo
+          .update(localOrder.id, { status: "FAILED" })
+          .catch(() => {});
+      }
 
-      throw error;
+      if (error instanceof AppError) throw error;
+
+      console.error("[ORDER_CREATE_ERROR]", {
+        localOrderId: localOrder.id,
+        razorpayOrderCreated,
+        error,
+      });
+
+      throw new AppError(
+        "Unable to initiate payment right now. Please try again.",
+        502,
+        "PAYMENT_GATEWAY_ERROR",
+      );
     }
   }
 
-  /**
-   * Retrieve an order by its internal ID.
-   */
   async getOrderById(id: string) {
-    if (!id) {
-      throw new Error("Order ID is required.");
-    }
-
     const order = await this.orderRepo.findById(id);
 
     if (!order) {
-      throw new Error("Order not found.");
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
     return order;
   }
 
-  /**
-   * Retrieve all orders for a user.
-   */
   async getUserOrders(userId: string) {
-    if (!userId) {
-      throw new Error("User ID is required.");
-    }
-
     return this.orderRepo.findByUserId(userId);
   }
 
-  /**
-   * Retrieve an order using its Razorpay order ID.
-   */
   async getOrderByRazorpayId(razorpayOrderId: string) {
-    if (!razorpayOrderId) {
-      throw new Error("Razorpay order ID is required.");
-    }
-
     const order = await this.orderRepo.findByRazorpayOrderId(razorpayOrderId);
 
     if (!order) {
-      throw new Error("Order not found.");
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
     return order;
   }
 
-  /**
-   * Update an order's status.
-   *
-   * This method must only be called by trusted server-side workflows.
-   * PAID must require verified payment evidence.
-   */
-  async updateOrderStatus(id: string, status: OrderStatus) {
-    if (!id) {
-      throw new Error("Order ID is required.");
-    }
-
-    const existingOrder = await this.orderRepo.findById(id);
-
-    if (!existingOrder) {
-      throw new Error("Order not found.");
-    }
-
-    if (existingOrder.status === status) {
-      return existingOrder;
-    }
-
-    if (existingOrder.status !== "PENDING") {
-      throw new Error(
-        `Cannot change order status from ${existingOrder.status} to ${status}.`,
-      );
-    }
-
-    const updatedOrder = await this.orderRepo.update(id, {
+  // Trusted server-side workflows (e.g. payment verification / webhook) ke liye
+  async updateOrderStatus(
+    id: string,
+    status: OrderStatus,
+    executor?: DbExecutor,
+  ) {
+    const updated = await this.orderRepo.updateStatusIfPending(
+      id,
       status,
-    });
+      executor,
+    );
 
-    if (!updatedOrder) {
-      throw new Error("Failed to update order status.");
+    if (updated) return updated;
+
+    const existing = await this.orderRepo.findById(id, executor);
+
+    if (!existing) {
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
-    return updatedOrder;
+    if (existing.status === status) {
+      return existing;
+    }
+
+    throw new AppError(
+      `Cannot change order status from ${existing.status} to ${status}.`,
+      409,
+      "INVALID_ORDER_TRANSITION",
+    );
   }
 }
+
+export const orderService = new OrderService();

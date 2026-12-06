@@ -1,53 +1,89 @@
 import { db } from "@/db";
-import { batchLectures } from "@/db/schema/academic-schema";
-import { and, eq } from "drizzle-orm";
+import {
+  batch,
+  batchLectures,
+  lecture,
+  teacherProfiles,
+} from "@/db/schema/academic-schema";
+import { user } from "@/db/schema/auth-schema";
+import { and, asc, desc, eq, notInArray } from "drizzle-orm";
 
 export type BatchLecture = typeof batchLectures.$inferSelect;
 export type NewBatchLecture = typeof batchLectures.$inferInsert;
 
-export class BatchLectureRepository {
-  // Assign one lecture to a batch
-  async create(data: NewBatchLecture): Promise<BatchLecture> {
-    const [result] = await db.insert(batchLectures).values(data).returning();
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
 
-    if (!result) {
-      throw new Error("Failed to assign lecture to batch");
-    }
+export class BatchLectureRepository {
+  async create(
+    data: NewBatchLecture,
+    executor: DbExecutor = db,
+  ): Promise<BatchLecture> {
+    const [result] = await executor
+      .insert(batchLectures)
+      .values(data)
+      .returning();
 
     return result;
   }
 
-  // Assign multiple lectures to a batch
-  async createMany(data: NewBatchLecture[]): Promise<BatchLecture[]> {
-    if (data.length === 0) {
-      return [];
-    }
+  // Bulk insert (duplicates automatically ignore honge)
+  async createMany(
+    data: NewBatchLecture[],
+    executor: DbExecutor = db,
+  ): Promise<BatchLecture[]> {
+    if (data.length === 0) return [];
 
-    return db.insert(batchLectures).values(data).returning();
+    return executor
+      .insert(batchLectures)
+      .values(data)
+      .onConflictDoNothing({
+        target: [batchLectures.batchId, batchLectures.lectureId],
+      })
+      .returning();
   }
 
-  // Get all lectures assigned to a batch
-  async findByBatchId(batchId: string): Promise<BatchLecture[]> {
-    return db
-      .select()
+  // Batch ke saare lectures + teacher info (1 query, zero N+1)
+  async findLecturesByBatchId(batchId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        lecture,
+        teacher: {
+          id: teacherProfiles.id,
+          name: user.name,
+          image: user.image,
+        },
+      })
       .from(batchLectures)
-      .where(eq(batchLectures.batchId, batchId));
+      .innerJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
+      .innerJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(eq(batchLectures.batchId, batchId))
+      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
   }
 
-  // Get all batches containing a lecture
-  async findByLectureId(lectureId: string): Promise<BatchLecture[]> {
-    return db
-      .select()
+  // Ek lecture kis-kis batch me assigned hai (1 query, zero N+1)
+  async findBatchesByLectureId(lectureId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        id: batch.id,
+        title: batch.title,
+        slug: batch.slug,
+        status: batch.status,
+        isPublished: batch.isPublished,
+      })
       .from(batchLectures)
-      .where(eq(batchLectures.lectureId, lectureId));
+      .innerJoin(batch, eq(batchLectures.batchId, batch.id))
+      .where(eq(batchLectures.lectureId, lectureId))
+      .orderBy(desc(batch.createdAt));
   }
 
-  // Remove one lecture from a batch
   async delete(
     batchId: string,
     lectureId: string,
+    executor: DbExecutor = db,
   ): Promise<BatchLecture | undefined> {
-    const [result] = await db
+    const [result] = await executor
       .delete(batchLectures)
       .where(
         and(
@@ -60,11 +96,32 @@ export class BatchLectureRepository {
     return result;
   }
 
-  // Remove all lecture assignments from a batch
-  async deleteByBatchId(batchId: string): Promise<BatchLecture[]> {
-    return db
+  async deleteByBatchId(
+    batchId: string,
+    executor: DbExecutor = db,
+  ): Promise<BatchLecture[]> {
+    return executor
       .delete(batchLectures)
       .where(eq(batchLectures.batchId, batchId))
       .returning();
   }
+
+  // Sync ke liye: jo lectures nayi list me nahi hain unko remove karo
+  async deleteByBatchExcept(
+    batchId: string,
+    keepLectureIds: string[],
+    executor: DbExecutor = db,
+  ): Promise<void> {
+    const condition =
+      keepLectureIds.length > 0
+        ? and(
+            eq(batchLectures.batchId, batchId),
+            notInArray(batchLectures.lectureId, keepLectureIds),
+          )
+        : eq(batchLectures.batchId, batchId);
+
+    await executor.delete(batchLectures).where(condition);
+  }
 }
+
+export const batchLectureRepository = new BatchLectureRepository();

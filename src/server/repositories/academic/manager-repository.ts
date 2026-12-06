@@ -1,28 +1,33 @@
 import { db } from "@/db";
 import { managerProfiles } from "@/db/schema/academic-schema";
 import { user } from "@/db/schema/auth-schema";
-import { eq } from "drizzle-orm";
-
-// ============================================
-// TYPES
-// ============================================
+import { asc, eq } from "drizzle-orm";
 
 export type ManagerProfile = typeof managerProfiles.$inferSelect;
 export type NewManagerProfile = typeof managerProfiles.$inferInsert;
-
 export type UpdateManagerProfile = Partial<
   Pick<NewManagerProfile, "employeeCode">
 >;
 
+export type UpdateManagerUser = Partial<
+  Pick<
+    typeof user.$inferInsert,
+    "name" | "email" | "phoneNumber" | "image" | "avatarFileId"
+  >
+>;
+
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
+
 export type ManagerListItem = {
   managerProfileId: string;
+  userId: string;
   name: string;
   email: string;
   phone: string | null;
   image: string | null;
   avatarFileId: string | null;
   employeeCode: string;
-  userId: string;
 };
 
 export type ManagerProfileWithUser = {
@@ -45,49 +50,42 @@ export type UpdatedManagerUser = Pick<
   "id" | "name" | "email" | "phoneNumber" | "image" | "avatarFileId"
 >;
 
-// ============================================
-// MANAGER REPOSITORY
-// ============================================
-
 export class ManagerRepository {
-  // CREATE MANAGER PROFILE
-
-  async create(data: NewManagerProfile): Promise<ManagerProfile> {
-    const [result] = await db.insert(managerProfiles).values(data).returning();
-
-    if (!result) {
-      throw new Error("Failed to create manager profile.");
-    }
+  async create(
+    data: NewManagerProfile,
+    executor: DbExecutor = db,
+  ): Promise<ManagerProfile> {
+    const [result] = await executor
+      .insert(managerProfiles)
+      .values(data)
+      .returning();
 
     return result;
   }
 
-  // GET ALL MANAGERS WITH USER INFORMATION
-
-  async findAll(): Promise<ManagerListItem[]> {
-    return db
+  // Single innerJoin query (zero N+1) + deterministic sorting
+  async findAll(executor: DbExecutor = db): Promise<ManagerListItem[]> {
+    return executor
       .select({
         managerProfileId: managerProfiles.id,
         userId: managerProfiles.userId,
-
         name: user.name,
         email: user.email,
         phone: user.phoneNumber,
-
-        // Profile image fields
         image: user.image,
         avatarFileId: user.avatarFileId,
-
         employeeCode: managerProfiles.employeeCode,
       })
       .from(managerProfiles)
-      .innerJoin(user, eq(managerProfiles.userId, user.id));
+      .innerJoin(user, eq(managerProfiles.userId, user.id))
+      .orderBy(asc(user.name));
   }
 
-  // GET MANAGER BY PROFILE ID
-
-  async findById(id: string): Promise<ManagerProfile | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<ManagerProfile | undefined> {
+    const [result] = await executor
       .select()
       .from(managerProfiles)
       .where(eq(managerProfiles.id, id))
@@ -96,10 +94,11 @@ export class ManagerRepository {
     return result;
   }
 
-  // GET MANAGER BY USER ID
-
-  async findByUserId(userId: string): Promise<ManagerProfile | undefined> {
-    const [result] = await db
+  async findByUserId(
+    userId: string,
+    executor: DbExecutor = db,
+  ): Promise<ManagerProfile | undefined> {
+    const [result] = await executor
       .select()
       .from(managerProfiles)
       .where(eq(managerProfiles.userId, userId))
@@ -108,14 +107,13 @@ export class ManagerRepository {
     return result;
   }
 
-  // GET MANAGER BY EMAIL
-
   async findByEmail(
     email: string,
+    executor: DbExecutor = db,
   ): Promise<ManagerProfileWithUser | undefined> {
     const normalizedEmail = email.trim().toLowerCase();
 
-    const [result] = await db
+    const [result] = await executor
       .select({
         id: managerProfiles.id,
         userId: managerProfiles.userId,
@@ -131,14 +129,13 @@ export class ManagerRepository {
     return result;
   }
 
-  // CHECK EXISTING USER EMAIL
-
   async findUserByEmail(
     email: string,
+    executor: DbExecutor = db,
   ): Promise<{ id: string; email: string } | undefined> {
     const normalizedEmail = email.trim().toLowerCase();
 
-    const [result] = await db
+    const [result] = await executor
       .select({
         id: user.id,
         email: user.email,
@@ -150,19 +147,12 @@ export class ManagerRepository {
     return result;
   }
 
-  // UPDATE MANAGER PROFILE
-
   async update(
     id: string,
     data: UpdateManagerProfile,
+    executor: DbExecutor = db,
   ): Promise<ManagerProfile | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error(
-        "At least one field is required to update a manager profile.",
-      );
-    }
-
-    const [result] = await db
+    const [result] = await executor
       .update(managerProfiles)
       .set(data)
       .where(eq(managerProfiles.id, id))
@@ -171,17 +161,12 @@ export class ManagerRepository {
     return result;
   }
 
-  // UPDATE ASSOCIATED USER PROFILE
-
-  async updateUserProfile(
+  async updateManagerUser(
     userId: string,
-    data: UpdateOwnManagerProfile,
+    data: UpdateManagerUser,
+    executor: DbExecutor = db,
   ): Promise<UpdatedManagerUser | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update.");
-    }
-
-    const [result] = await db
+    const [result] = await executor
       .update(user)
       .set(data)
       .where(eq(user.id, userId))
@@ -197,10 +182,32 @@ export class ManagerRepository {
     return result;
   }
 
-  // DELETE MANAGER PROFILE
+  async updateUserProfile(
+    userId: string,
+    data: UpdateOwnManagerProfile,
+    executor: DbExecutor = db,
+  ): Promise<UpdatedManagerUser | undefined> {
+    const [result] = await executor
+      .update(user)
+      .set(data)
+      .where(eq(user.id, userId))
+      .returning({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        image: user.image,
+        avatarFileId: user.avatarFileId,
+      });
 
-  async delete(id: string): Promise<ManagerProfile | undefined> {
-    const [result] = await db
+    return result;
+  }
+
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<ManagerProfile | undefined> {
+    const [result] = await executor
       .delete(managerProfiles)
       .where(eq(managerProfiles.id, id))
       .returning();
@@ -208,3 +215,5 @@ export class ManagerRepository {
     return result;
   }
 }
+
+export const managerRepository = new ManagerRepository();

@@ -1,7 +1,9 @@
+import { NextResponse } from "next/server";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { studentService } from "@/server/services/academic/student-service";
-import { NextResponse } from "next/server";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
+// GET /api/students/stats (Admin / Manager only)
 export async function GET() {
   try {
     const authResult = await requireAdminOrManager();
@@ -10,9 +12,10 @@ export async function GET() {
       return NextResponse.json(
         {
           success: false,
+          error: authResult.error,
           message: authResult.message,
         },
-        { status: authResult.status },
+        { status: authResult.status, headers: { "Cache-Control": "no-store" } },
       );
     }
 
@@ -21,22 +24,17 @@ export async function GET() {
       studentService.getStudentsPerBatch(),
     ]);
 
-    return NextResponse.json({
-      success: true,
-      data: {
-        totalStudents,
-        batches,
-      },
-    });
-  } catch (error) {
-    console.error("Get student statistics error:", error);
-
     return NextResponse.json(
       {
-        success: false,
-        message: "Internal server error",
+        success: true,
+        data: {
+          totalStudents,
+          batches,
+        },
       },
-      { status: 500 },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }
