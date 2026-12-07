@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { z } from "zod";
-
 import { auth } from "@/lib/auth";
 import { EnrollmentService } from "@/server/services/academic/enrollment-service";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const enrollmentService = new EnrollmentService();
+const ADMIN_ROLES = new Set(["admin", "manager"]);
+const uuidSchema = z.string().trim().uuid("Invalid enrollment ID.");
 
 const enrollmentActionSchema = z
   .object({
@@ -31,65 +33,48 @@ const enrollmentActionSchema = z
     }
   });
 
-function jsonError(message: string, status: number) {
-  return NextResponse.json(
-    { success: false, error: message },
-    {
-      status,
-      headers: { "Cache-Control": "no-store" },
-    },
-  );
-}
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
 
 function isAdminOrManager(role?: string | null) {
-  return role === "admin" || role === "manager";
+  return ADMIN_ROLES.has(role?.toLowerCase() ?? "");
 }
 
-// POST: Revoke or Extend Enrollment
-
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
+// POST /api/enrollments/:id/actions (Admin / Manager only)
+export async function POST(req: NextRequest, { params }: RouteContext) {
   try {
     const session = await auth.api.getSession({
       headers: await headers(),
     });
 
-    if (!session) {
-      return jsonError("Authentication required.", 401);
-    }
-
-    if (!isAdminOrManager(session.user.role)) {
-      return jsonError("You are not authorized to modify enrollments.", 403);
-    }
-
-    const { id } = await params;
-    const enrollmentId = id?.trim();
-
-    if (!enrollmentId || enrollmentId.length > 128) {
-      return jsonError("Invalid enrollment ID.", 400);
-    }
-
-    let body: unknown;
-
-    try {
-      body = await req.json();
-    } catch {
-      return jsonError("Invalid JSON request body.", 400);
-    }
-
-    const validationResult = enrollmentActionSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return jsonError(
-        validationResult.error.issues[0]?.message ??
-          "Invalid enrollment action.",
-        400,
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "UNAUTHORIZED",
+          message: "Authentication required.",
+          error: "Authentication required.",
+        },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const { action, extraMonths } = validationResult.data;
+    if (!isAdminOrManager(session.user.role)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "FORBIDDEN",
+          message: "You are not authorized to modify enrollments.",
+          error: "You are not authorized to modify enrollments.",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const enrollmentId = uuidSchema.parse((await params).id);
+    const body: unknown = await req.json();
+    const { action, extraMonths } = enrollmentActionSchema.parse(body);
 
     const result =
       action === "REVOKE"
@@ -105,14 +90,9 @@ export async function POST(
             : "Enrollment validity extended successfully.",
         data: result,
       },
-      {
-        status: 200,
-        headers: { "Cache-Control": "no-store" },
-      },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    console.error("[POST /api/enrollments/[id]/actions] Action failed.", error);
-
-    return jsonError("Failed to process enrollment action.", 500);
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, type UseFormSetError } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -19,14 +19,15 @@ import {
 } from "lucide-react";
 import { upload } from "@imagekit/next";
 
-// Hooks
+// Hooks & Errors
 import {
   useCreateManager,
   useUpdateManagerProfile,
 } from "@/hooks/academic/use-managers";
+import { ActionError } from "@/helper/errors/action-error";
 
 // Validation
-import { createManagerProfileSchema } from "@/validations/academic/manager-validations";
+import { createManagerSchema } from "@/validations/academic/manager-validations";
 
 // UI
 import { Button } from "@/components/ui/button";
@@ -47,7 +48,18 @@ import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_SIZE } from "@/constants/image-size";
 // Types
 // --------------------------------------------------
 
-type ManagerFormValues = z.infer<typeof createManagerProfileSchema>;
+type ManagerFormInput = z.input<typeof createManagerSchema>;
+type ManagerFormValues = z.output<typeof createManagerSchema>;
+type ManagerFormField = keyof ManagerFormInput;
+
+const MANAGER_FORM_FIELDS = new Set<string>([
+  "name",
+  "email",
+  "phoneNumber",
+  "employeeCode",
+  "image",
+  "avatarFileId",
+]);
 
 interface ManagerFormProps {
   initialData?: ManagerFormValues & {
@@ -67,12 +79,12 @@ interface ImageKitAuthParams {
 }
 
 // --------------------------------------------------
-// Default Values
+// Helpers
 // --------------------------------------------------
 
 const getDefaultValues = (
   initialData?: ManagerFormProps["initialData"],
-): ManagerFormValues => ({
+): ManagerFormInput => ({
   name: initialData?.name ?? "",
   email: initialData?.email ?? "",
   phoneNumber: initialData?.phoneNumber ?? "",
@@ -81,9 +93,31 @@ const getDefaultValues = (
   avatarFileId: initialData?.avatarFileId ?? null,
 });
 
-// --------------------------------------------------
-// ImageKit Authenticator
-// --------------------------------------------------
+function applyServerFieldErrors(
+  error: unknown,
+  setError: UseFormSetError<ManagerFormInput>,
+) {
+  if (!(error instanceof ActionError)) return;
+
+  if (error.errors) {
+    for (const [field, messages] of Object.entries(error.errors)) {
+      if (MANAGER_FORM_FIELDS.has(field) && messages?.[0]) {
+        setError(field as ManagerFormField, {
+          type: "server",
+          message: messages[0],
+        });
+      }
+    }
+    return;
+  }
+
+  if (error.field && MANAGER_FORM_FIELDS.has(error.field)) {
+    setError(error.field as ManagerFormField, {
+      type: "server",
+      message: error.message,
+    });
+  }
+}
 
 async function authenticator(): Promise<ImageKitAuthParams> {
   const response = await fetch("/api/upload-auth", {
@@ -110,7 +144,6 @@ export default function ManagerForm({
   onOpenChange,
   hideTrigger = false,
 }: ManagerFormProps) {
-  // Support internal Create dialog and externally controlled Edit dialog.
   const [internalOpen, setInternalOpen] = useState(false);
 
   const isControlled = controlledOpen !== undefined;
@@ -125,34 +158,24 @@ export default function ManagerForm({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Edit Mode
   const isEditing = Boolean(initialData);
 
-  // --------------------------------------------------
   // Mutations
-  // --------------------------------------------------
-
   const createManagerMutation = useCreateManager();
   const updateManagerMutation = useUpdateManagerProfile();
 
   const isPending =
     createManagerMutation.isPending || updateManagerMutation.isPending;
 
-  // --------------------------------------------------
   // React Hook Form
-  // --------------------------------------------------
-
-  const form = useForm<ManagerFormValues>({
-    resolver: zodResolver(createManagerProfileSchema),
+  const form = useForm<ManagerFormInput, any, ManagerFormValues>({
+    resolver: zodResolver(createManagerSchema),
     defaultValues: getDefaultValues(initialData),
   });
 
-  const imageUrl = form.watch("image");
+  const imageUrl = form.watch("image") as string | null | undefined;
 
-  // --------------------------------------------------
   // Initialize Form
-  // --------------------------------------------------
-
   useEffect(() => {
     if (!open) return;
 
@@ -160,10 +183,7 @@ export default function ManagerForm({
     setPreviewUrl(null);
   }, [initialData, open, form]);
 
-  // --------------------------------------------------
   // Cleanup Object URL
-  // --------------------------------------------------
-
   useEffect(() => {
     return () => {
       if (previewUrl) {
@@ -172,44 +192,30 @@ export default function ManagerForm({
     };
   }, [previewUrl]);
 
-  // --------------------------------------------------
-  // Cleanup Upload
-  // --------------------------------------------------
-
+  // Cleanup Active Upload on Unmount
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
     };
   }, []);
 
-  // --------------------------------------------------
   // Image Upload
-  // --------------------------------------------------
-
   async function handleImageUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-
-    // Allow selecting the same file again.
     event.target.value = "";
 
-    if (!file) return;
+    if (!file || isUploading || isPending) return;
 
-    // Prevent multiple uploads.
-    if (isUploading || isPending) return;
-
-    // Validate image format.
     if (!ALLOWED_IMAGE_TYPES.some((type) => type === file.type)) {
       toast.error("Only JPEG, PNG and WebP images are allowed.");
       return;
     }
 
-    // Validate image size.
     if (file.size > MAX_IMAGE_SIZE) {
       toast.error("Image size cannot exceed 5MB.");
       return;
     }
 
-    // Generate local preview.
     const localPreview = URL.createObjectURL(file);
     setPreviewUrl(localPreview);
 
@@ -220,20 +226,18 @@ export default function ManagerForm({
       setIsUploading(true);
       setUploadProgress(0);
 
-      // Get ImageKit authentication parameters.
       const authParams = await authenticator();
 
-      // Upload image to ImageKit.
       const uploadResponse = await upload({
         ...authParams,
         file,
         fileName: file.name,
         useUniqueFileName: true,
         folder: "/managers",
-        onProgress: (event) => {
+        onProgress: (progressEvent) => {
           const progress =
-            event.total > 0
-              ? Math.round((event.loaded / event.total) * 100)
+            progressEvent.total > 0
+              ? Math.round((progressEvent.loaded / progressEvent.total) * 100)
               : 0;
 
           setUploadProgress(progress);
@@ -241,21 +245,17 @@ export default function ManagerForm({
         abortSignal: controller.signal,
       });
 
-      // Store ImageKit URL.
-      form.setValue("image", uploadResponse.url, {
+      form.setValue("image", uploadResponse.url ?? null, {
         shouldValidate: true,
         shouldDirty: true,
       });
 
-      // Store ImageKit File ID.
-      form.setValue("avatarFileId", uploadResponse.fileId, {
+      form.setValue("avatarFileId", uploadResponse.fileId ?? null, {
         shouldValidate: true,
         shouldDirty: true,
       });
 
-      // Switch from local preview to ImageKit URL.
       setPreviewUrl(null);
-
       toast.success("Profile image uploaded successfully.");
     } catch (error) {
       setPreviewUrl(null);
@@ -264,8 +264,6 @@ export default function ManagerForm({
         toast.info("Image upload cancelled.");
         return;
       }
-
-      console.error("ImageKit upload failed:", error);
 
       toast.error(
         error instanceof Error
@@ -281,17 +279,9 @@ export default function ManagerForm({
     }
   }
 
-  // --------------------------------------------------
-  // Cancel Upload
-  // --------------------------------------------------
-
   function handleCancelUpload() {
     abortControllerRef.current?.abort();
   }
-
-  // --------------------------------------------------
-  // Remove Image
-  // --------------------------------------------------
 
   function handleRemoveImage() {
     if (isUploading || isPending) return;
@@ -315,48 +305,9 @@ export default function ManagerForm({
     toast.success("Profile image removed.");
   }
 
-  // --------------------------------------------------
-  // Submit Form
-  // --------------------------------------------------
-
-  async function onSubmit(values: ManagerFormValues) {
-    if (isUploading) {
-      toast.error("Please wait until image upload completes.");
-      return;
-    }
-
-    try {
-      if (isEditing && initialData) {
-        await updateManagerMutation.mutateAsync({
-          id: initialData.id,
-          formData: values,
-        });
-
-        toast.success("Manager updated successfully.");
-      } else {
-        await createManagerMutation.mutateAsync(values);
-
-        toast.success("Manager created successfully.");
-      }
-
-      handleOpenChange(false);
-      setPreviewUrl(null);
-      onSuccessCallback?.();
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Unable to save manager. Please try again.",
-      );
-    }
-  }
-
-  // --------------------------------------------------
-  // Dialog Actions
-  // --------------------------------------------------
-
-  function handleOpenChange(nextOpen: boolean) {
-    if (isPending || isUploading) return;
+  // Dialog Open/Close
+  function handleOpenChange(nextOpen: boolean, force = false) {
+    if (!force && (isPending || isUploading)) return;
 
     if (!isControlled) {
       setInternalOpen(nextOpen);
@@ -374,27 +325,47 @@ export default function ManagerForm({
     }
   }
 
-  // --------------------------------------------------
-  // Render
-  // --------------------------------------------------
+  // Submit Form
+  async function onSubmit(values: ManagerFormValues) {
+    if (isUploading) {
+      toast.error("Please wait until image upload completes.");
+      return;
+    }
+
+    try {
+      if (isEditing && initialData) {
+        await updateManagerMutation.mutateAsync({
+          id: initialData.id,
+          formData: values,
+        });
+      } else {
+        await createManagerMutation.mutateAsync(values);
+      }
+
+      handleOpenChange(false, true);
+      onSuccessCallback?.();
+    } catch (error) {
+      // Mutation hooks already display toast.error; map field-level errors onto inputs.
+      applyServerFieldErrors(error, form.setError);
+    }
+  }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      {/* Trigger */}
+    <Dialog open={open} onOpenChange={(nextOpen) => handleOpenChange(nextOpen)}>
       {!hideTrigger && (
-        <div className="flex justify-end mb-5">
+        <div className="mb-5 flex justify-end">
           <DialogTrigger
             render={
               <Button>
                 {isEditing ? (
                   <>
                     <Pencil className="mr-2 size-4" />
-                    Edit Teacher
+                    Edit Manager
                   </>
                 ) : (
                   <>
                     <Plus className="mr-2 size-4" />
-                    Create Teacher
+                    Create Manager
                   </>
                 )}
               </Button>
@@ -404,7 +375,6 @@ export default function ManagerForm({
       )}
 
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[550px]">
-        {/* Header */}
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -430,14 +400,10 @@ export default function ManagerForm({
           className="space-y-6 border-t pt-6"
           noValidate
         >
-          {/* ====================================== */}
           {/* Personal Information */}
-          {/* ====================================== */}
-
           <section className="space-y-4">
             {/* Profile Image */}
             <section className="flex flex-col items-center gap-3">
-              {/* Avatar Preview */}
               <div className="group relative">
                 <div className="flex size-24 items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-muted-foreground/30 bg-muted">
                   {previewUrl || imageUrl ? (
@@ -446,7 +412,7 @@ export default function ManagerForm({
                       alt="Manager profile"
                       width={96}
                       height={96}
-                      unoptimized={!!previewUrl}
+                      unoptimized={Boolean(previewUrl)}
                       className="size-full rounded-full object-cover"
                     />
                   ) : (
@@ -454,7 +420,6 @@ export default function ManagerForm({
                   )}
                 </div>
 
-                {/* Upload / Replace Button */}
                 <button
                   type="button"
                   disabled={isPending || isUploading}
@@ -474,7 +439,6 @@ export default function ManagerForm({
                 </button>
               </div>
 
-              {/* Upload Information */}
               <div className="space-y-1 text-center">
                 <p className="text-sm font-semibold">Profile Photo</p>
                 <p className="text-xs text-muted-foreground">
@@ -482,7 +446,6 @@ export default function ManagerForm({
                 </p>
               </div>
 
-              {/* Hidden File Input */}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -492,7 +455,6 @@ export default function ManagerForm({
                 onChange={handleImageUpload}
               />
 
-              {/* Upload Progress */}
               {isUploading && (
                 <div className="w-full max-w-xs space-y-2">
                   <div className="flex justify-between text-xs text-muted-foreground">
@@ -510,9 +472,7 @@ export default function ManagerForm({
                   >
                     <div
                       className="h-full rounded-full bg-primary transition-all duration-300"
-                      style={{
-                        width: `${uploadProgress}%`,
-                      }}
+                      style={{ width: `${uploadProgress}%` }}
                     />
                   </div>
 
@@ -529,7 +489,6 @@ export default function ManagerForm({
                 </div>
               )}
 
-              {/* Remove Image */}
               {(imageUrl || previewUrl) && !isUploading && (
                 <Button
                   type="button"
@@ -636,10 +595,7 @@ export default function ManagerForm({
             />
           </section>
 
-          {/* ====================================== */}
           {/* Employment Information */}
-          {/* ====================================== */}
-
           <section className="space-y-4">
             <div className="flex items-center gap-2 border-b pb-2">
               <BriefcaseBusiness className="size-4 text-muted-foreground" />
@@ -673,10 +629,7 @@ export default function ManagerForm({
             />
           </section>
 
-          {/* ====================================== */}
           {/* Form Actions */}
-          {/* ====================================== */}
-
           <DialogFooter className="gap-2 border-t pt-4 sm:gap-2">
             <Button
               type="button"

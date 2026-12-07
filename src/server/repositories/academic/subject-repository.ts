@@ -1,27 +1,25 @@
 import { db } from "@/db";
-import { subject } from "@/db/schema/academic-schema";
-import { eq } from "drizzle-orm";
+import { batchSubjects, subject } from "@/db/schema/academic-schema";
+import { asc, eq, inArray } from "drizzle-orm";
 
 export type Subject = typeof subject.$inferSelect;
 export type NewSubject = typeof subject.$inferInsert;
+export type UpdateSubject = Pick<NewSubject, "name">;
 
-export type UpdateSubject = Partial<Pick<NewSubject, "name" | "batchId">>;
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
 
 export class SubjectRepository {
-  // Create subject
-  async create(data: NewSubject): Promise<Subject> {
-    const [result] = await db.insert(subject).values(data).returning();
-
-    if (!result) {
-      throw new Error("Failed to create subject");
-    }
-
+  async create(data: NewSubject, executor: DbExecutor = db): Promise<Subject> {
+    const [result] = await executor.insert(subject).values(data).returning();
     return result;
   }
 
-  // Find subject by ID
-  async findById(id: string): Promise<Subject | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Subject | undefined> {
+    const [result] = await executor
       .select()
       .from(subject)
       .where(eq(subject.id, id))
@@ -30,23 +28,44 @@ export class SubjectRepository {
     return result;
   }
 
-  // Get all subjects
-  async findAll(): Promise<Subject[]> {
-    return db.select().from(subject);
+  async findManyByIds(
+    ids: string[],
+    executor: DbExecutor = db,
+  ): Promise<Subject[]> {
+    if (ids.length === 0) return [];
+
+    return executor
+      .select()
+      .from(subject)
+      .where(inArray(subject.id, ids))
+      .orderBy(asc(subject.name));
   }
 
-  // Find subjects by batch ID
-  async findByBatchId(batchId: string): Promise<Subject[]> {
-    return db.select().from(subject).where(eq(subject.batchId, batchId));
+  async findAll(executor: DbExecutor = db): Promise<Subject[]> {
+    return executor.select().from(subject).orderBy(asc(subject.name));
   }
 
-  // Update subject
-  async update(id: string, data: UpdateSubject): Promise<Subject | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a subject");
-    }
+  // Single join query via batch_subjects (zero N+1)
+  async findByBatchId(batchId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        id: subject.id,
+        name: subject.name,
+        sortOrder: batchSubjects.sortOrder,
+        createdAt: subject.createdAt,
+      })
+      .from(batchSubjects)
+      .innerJoin(subject, eq(batchSubjects.subjectId, subject.id))
+      .where(eq(batchSubjects.batchId, batchId))
+      .orderBy(asc(batchSubjects.sortOrder), asc(subject.name));
+  }
 
-    const [result] = await db
+  async update(
+    id: string,
+    data: UpdateSubject,
+    executor: DbExecutor = db,
+  ): Promise<Subject | undefined> {
+    const [result] = await executor
       .update(subject)
       .set(data)
       .where(eq(subject.id, id))
@@ -55,9 +74,11 @@ export class SubjectRepository {
     return result;
   }
 
-  // Delete subject by ID
-  async delete(id: string): Promise<Subject | undefined> {
-    const [result] = await db
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Subject | undefined> {
+    const [result] = await executor
       .delete(subject)
       .where(eq(subject.id, id))
       .returning();
@@ -65,3 +86,5 @@ export class SubjectRepository {
     return result;
   }
 }
+
+export const subjectRepository = new SubjectRepository();

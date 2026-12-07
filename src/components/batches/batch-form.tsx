@@ -12,6 +12,7 @@ import {
 } from "@/hooks/academic/use-batches";
 import { useGetAllExaminations } from "@/hooks/academic/use-exams";
 import { useGetAllTeachers } from "@/hooks/academic/use-teachers";
+import { useGetAllSubjects } from "@/hooks/academic/use-subject";
 
 import {
   getBatchFormSchema,
@@ -86,7 +87,7 @@ interface TeacherOption {
   name: string;
   email: string;
   phone: string | null;
-  subject: string | string[] | Record<string, unknown> | null;
+  subjects: Array<{ id: string; name: string }>;
   experienceYears: number;
   qualification: string;
   bio: string | null;
@@ -120,24 +121,18 @@ function extractList<T>(response: unknown): T[] {
   return [];
 }
 
-function formatTeacherSubject(subject: unknown): string {
-  if (!subject) return "No subject assigned";
+function teacherTeachesSubject(
+  teacher: TeacherOption,
+  subjectId: string,
+  subjectName: string,
+): boolean {
+  const normalizedName = subjectName.trim().toLowerCase();
 
-  if (Array.isArray(subject)) {
-    return subject.map((item) => String(item)).join(", ");
-  }
-
-  if (typeof subject === "object") {
-    return Object.values(subject)
-      .map((item) => String(item))
-      .join(", ");
-  }
-
-  if (typeof subject === "string") {
-    return subject.replace(/[{}"]/g, " ").trim();
-  }
-
-  return String(subject);
+  return teacher.subjects.some(
+    (subject) =>
+      subject.id === subjectId ||
+      subject.name.trim().toLowerCase() === normalizedName,
+  );
 }
 
 function getTodayInIndia(): string {
@@ -203,7 +198,12 @@ function getDefaultValues(initialData?: Batch): BatchFormValues {
 
     isPublished: initialData?.isPublished ?? false,
 
-    teacherIds: initialData?.teachers?.map((item) => item.teacherId) ?? [],
+    subjects:
+      initialData?.subjects.map((subject) => ({
+        subjectId: subject.subjectId,
+        sortOrder: subject.sortOrder,
+        teacherIds: subject.teachers.map((teacher) => teacher.teacherId),
+      })) ?? [],
   } as BatchFormValues;
 }
 
@@ -274,6 +274,7 @@ export default function BatchForm({
 
   const examinationQuery = useGetAllExaminations();
   const teacherQuery = useGetAllTeachers();
+  const subjectQuery = useGetAllSubjects();
 
   const examinations = useMemo(
     () => extractList<ExaminationOption>(examinationQuery.data),
@@ -484,6 +485,14 @@ export default function BatchForm({
     });
 
     try {
+      if ((!values.thumbnail || thumbnailRemoved) && !thumbnailFile) {
+        form.setError("thumbnail", {
+          type: "manual",
+          message: "A batch thumbnail is required.",
+        });
+        return;
+      }
+
       let thumbnail = thumbnailRemoved ? null : (values.thumbnail ?? null);
 
       let thumbnailFileId = thumbnailRemoved
@@ -546,28 +555,25 @@ export default function BatchForm({
 
       const payload = {
         ...values,
-        thumbnail,
+        thumbnail: thumbnail ?? "",
         thumbnailFileId,
         previewVideo,
         previewVideoFileId,
         features: values.features ?? [],
+        subjects: values.subjects ?? [],
         expiryDate: values.expiryDate ? String(values.expiryDate) : null,
         validityMonths: values.validityMonths ?? null,
       };
 
       // Update existing batch
       if (isEditing && initialData) {
-        const response = await updateMutation.mutateAsync({
+        await updateMutation.mutateAsync({
           id: initialData.id,
           formData: payload,
         });
-
-        if (!response.success) return;
       } else {
         // Create new batch
-        const response = await createMutation.mutateAsync(payload);
-
-        if (!response.success) return;
+        await createMutation.mutateAsync(payload);
       }
 
       handleOpenChange(false);
@@ -846,12 +852,16 @@ export default function BatchForm({
               previewVideoUrl={initialData?.previewVideo ?? null}
               thumbnailRemoved={thumbnailRemoved}
               previewVideoRemoved={previewVideoRemoved}
-              onThumbnailChange={setThumbnailFile}
+              onThumbnailChange={(file) => {
+                setThumbnailFile(file);
+                if (file) form.clearErrors("thumbnail");
+              }}
               onPreviewVideoChange={setPreviewVideoFile}
               onThumbnailRemove={setThumbnailRemoved}
               onPreviewVideoRemove={setPreviewVideoRemoved}
               disabled={isBusy}
             />
+            <FieldError errors={[form.formState.errors.thumbnail]} />
 
             {isUploading && (thumbnailFile || previewVideoFile) && (
               <div className="space-y-2 rounded-md border p-3 text-sm">
@@ -1163,64 +1173,77 @@ export default function BatchForm({
             />
           </section>
 
-          {/* Assign Teachers */}
+          {/* Batch Subjects */}
           <section className="space-y-3">
             <div>
-              <h3 className="text-sm font-semibold">Assign Teachers</h3>
-
+              <h3 className="text-sm font-semibold">Batch Subjects</h3>
               <p className="text-sm text-muted-foreground">
-                Select one or more teachers for this batch.
+                Select the subjects taught in this batch.
               </p>
             </div>
 
             <Controller
               control={form.control}
-              name="teacherIds"
+              name="subjects"
               render={({ field, fieldState }) => {
-                const selectedIds: string[] = field.value ?? [];
+                const assignments = field.value ?? [];
+                const selectedIds = assignments.map(
+                  (assignment) => assignment.subjectId,
+                );
+                const availableSubjects = subjectQuery.data ?? [];
 
                 return (
                   <Field data-invalid={fieldState.invalid}>
                     <ScrollArea className="h-52 rounded-md border p-3">
-                      {teacherQuery.isLoading ? (
+                      {subjectQuery.isPending ? (
                         <p className="p-2 text-sm text-muted-foreground">
-                          Loading teachers...
+                          Loading subjects...
                         </p>
-                      ) : teachers.length === 0 ? (
+                      ) : availableSubjects.length === 0 ? (
                         <p className="p-2 text-sm text-muted-foreground">
-                          No teachers found.
+                          No subjects found.
                         </p>
                       ) : (
-                        teachers.map((teacher) => {
-                          const checked = selectedIds.includes(teacher.id);
+                        availableSubjects.map((subject) => {
+                          const checked = selectedIds.includes(subject.id);
+                          const existing = assignments.find(
+                            (assignment) =>
+                              assignment.subjectId === subject.id,
+                          );
 
                           return (
                             <label
-                              key={teacher.id}
-                              className="flex cursor-pointer items-start gap-3 rounded-md p-2 hover:bg-muted"
+                              key={subject.id}
+                              className="flex cursor-pointer items-center gap-3 rounded-md p-2 hover:bg-muted"
                             >
                               <Checkbox
                                 checked={checked}
                                 onCheckedChange={(value) =>
                                   field.onChange(
                                     value
-                                      ? [...selectedIds, teacher.id]
-                                      : selectedIds.filter(
-                                          (id) => id !== teacher.id,
+                                      ? [
+                                          ...assignments,
+                                          {
+                                            subjectId: subject.id,
+                                            sortOrder: assignments.length + 1,
+                                            teacherIds: [],
+                                          },
+                                        ]
+                                      : assignments.filter(
+                                          (assignment) =>
+                                            assignment.subjectId !== subject.id,
                                         ),
                                   )
                                 }
                               />
-
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium">
-                                  {teacher.name}
-                                </p>
-
-                                <p className="text-xs text-muted-foreground">
-                                  {formatTeacherSubject(teacher.subject)}
-                                </p>
-                              </div>
+                              <span className="text-sm font-medium">
+                                {subject.name}
+                              </span>
+                              {existing && (
+                                <span className="ml-auto text-xs text-muted-foreground">
+                                  {(existing.teacherIds ?? []).length} teacher(s)
+                                </span>
+                              )}
                             </label>
                           );
                         })
@@ -1228,7 +1251,7 @@ export default function BatchForm({
                     </ScrollArea>
 
                     <FieldDescription>
-                      {selectedIds.length} teacher(s) selected
+                      {assignments.length} subject(s) selected
                     </FieldDescription>
 
                     <FieldError errors={[fieldState.error]} />
@@ -1236,6 +1259,167 @@ export default function BatchForm({
                 );
               }}
             />
+          </section>
+
+          {/* Assign Teachers */}
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold">Assign Teachers</h3>
+
+              <p className="text-sm text-muted-foreground">
+                Select a subject to see and assign its teachers.
+              </p>
+            </div>
+
+            {(() => {
+              const assignments = form.watch("subjects") ?? [];
+              if (assignments.length === 0) {
+                return (
+                  <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+                    Select subjects above to assign their teachers.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="space-y-4">
+                  {assignments.map((assignment) => {
+                    const subject = subjectQuery.data?.find(
+                      (item) => item.id === assignment.subjectId,
+                    );
+                    const subjectName = subject?.name ?? "Selected subject";
+                    const selectedTeacherIds = assignment.teacherIds ?? [];
+                    const availableTeachers = teachers.filter((teacher) =>
+                      teacherTeachesSubject(
+                        teacher,
+                        assignment.subjectId,
+                        subjectName,
+                      ),
+                    );
+                    const otherAssignedTeachers = selectedTeacherIds.flatMap(
+                      (teacherId) => {
+                        const teacher = teachers.find(
+                          (item) => item.id === teacherId,
+                        );
+
+                        return teacher &&
+                          !teacherTeachesSubject(
+                            teacher,
+                            assignment.subjectId,
+                            subjectName,
+                          )
+                          ? [teacher]
+                          : [];
+                      },
+                    );
+
+                    function updateTeacherAssignment(
+                      teacherId: string,
+                      checked: boolean,
+                    ) {
+                      const nextTeacherIds = checked
+                        ? [...selectedTeacherIds, teacherId]
+                        : selectedTeacherIds.filter((id) => id !== teacherId);
+
+                      form.setValue(
+                        "subjects",
+                        (form.getValues("subjects") ?? []).map((item) =>
+                          item.subjectId === assignment.subjectId
+                            ? { ...item, teacherIds: nextTeacherIds }
+                            : item,
+                        ),
+                        { shouldDirty: true, shouldValidate: true },
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={assignment.subjectId}
+                        className="space-y-2 rounded-lg border p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-medium">{subjectName}</h4>
+                          <span className="text-xs text-muted-foreground">
+                            {availableTeachers.length} teacher(s) available
+                          </span>
+                        </div>
+
+                        <Field>
+                          <ScrollArea className="max-h-52 rounded-md border p-2">
+                            {teacherQuery.isPending ? (
+                              <p className="p-2 text-sm text-muted-foreground">
+                                Loading teachers...
+                              </p>
+                            ) : availableTeachers.length === 0 ? (
+                              <p className="p-2 text-sm text-muted-foreground">
+                                No teachers are assigned to this subject yet.
+                              </p>
+                            ) : (
+                              availableTeachers.map((teacher) => (
+                                <label
+                                  key={teacher.id}
+                                  className="flex cursor-pointer items-start gap-3 rounded-md p-2 hover:bg-muted"
+                                >
+                                  <Checkbox
+                                    checked={selectedTeacherIds.includes(
+                                      teacher.id,
+                                    )}
+                                    onCheckedChange={(value) =>
+                                      updateTeacherAssignment(
+                                        teacher.id,
+                                        Boolean(value),
+                                      )
+                                    }
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium">
+                                      {teacher.name}
+                                    </p>
+                                    <p className="text-xs text-muted-foreground">
+                                      {teacher.email}
+                                    </p>
+                                  </div>
+                                </label>
+                              ))
+                            )}
+                          </ScrollArea>
+                          <FieldDescription>
+                            {selectedTeacherIds.length} teacher(s) assigned to{" "}
+                            {subjectName}
+                          </FieldDescription>
+                        </Field>
+
+                        {otherAssignedTeachers.length > 0 && (
+                          <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
+                            <p className="mb-1 text-xs text-muted-foreground">
+                              These existing assignments are not listed for
+                              this subject on the teacher profile:
+                            </p>
+                            {otherAssignedTeachers.map((teacher) => (
+                              <label
+                                key={teacher.id}
+                                className="flex cursor-pointer items-center gap-3 rounded-md p-2 hover:bg-muted"
+                              >
+                                <Checkbox
+                                  checked
+                                  onCheckedChange={(value) =>
+                                    updateTeacherAssignment(
+                                      teacher.id,
+                                      Boolean(value),
+                                    )
+                                  }
+                                />
+                                <span className="text-sm">{teacher.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </section>
 
           {/* Publishing */}

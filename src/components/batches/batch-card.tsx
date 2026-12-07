@@ -39,10 +39,10 @@ export const statusLabels: Record<Batch["status"], string> = {
 
 // Helpers
 
-function formatDate(date?: string | null): string {
+function formatDate(date?: Date | string | null): string {
   if (!date) return "To be announced";
 
-  const parsedDate = new Date(date);
+  const parsedDate = date instanceof Date ? date : new Date(date);
 
   if (Number.isNaN(parsedDate.getTime())) {
     return "To be announced";

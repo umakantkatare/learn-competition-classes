@@ -1,20 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-
-import { Controller, useForm } from "react-hook-form";
+import {
+  Controller,
+  useForm,
+  useWatch,
+  type UseFormSetError,
+} from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-
+import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { toast } from "sonner";
 import { upload } from "@imagekit/next";
-
 import {
   Loader2,
   Plus,
   Pencil,
-  RotateCcw,
   UserRound,
   Mail,
   Phone,
@@ -24,13 +26,17 @@ import {
   BookOpen,
   Trash2,
   FileText,
+  Check,
+  ChevronsUpDown,
 } from "lucide-react";
 
-// Hooks
+// Hooks & Errors
 import {
   useCreateTeacher,
   useUpdateTeacher,
 } from "@/hooks/academic/use-teachers";
+import { subjectKeys, useGetAllSubjects } from "@/hooks/academic/use-subject";
+import { ActionError } from "@/helper/errors/action-error";
 
 // Validation
 import { createTeacherSchema } from "@/validations/academic/teacher-validations";
@@ -39,7 +45,6 @@ import { createTeacherSchema } from "@/validations/academic/teacher-validations"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-
 import {
   Dialog,
   DialogContent,
@@ -49,9 +54,20 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_SIZE } from "@/constants/image-size";
 
 // --------------------------------------------------
@@ -59,18 +75,28 @@ import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_SIZE } from "@/constants/image-size";
 // --------------------------------------------------
 
 type TeacherFormValues = z.input<typeof createTeacherSchema>;
+type TeacherFormField = keyof TeacherFormValues;
+
+const TEACHER_FORM_FIELDS = new Set<string>([
+  "name",
+  "email",
+  "phoneNumber",
+  "image",
+  "avatarFileId",
+  "bio",
+  "subjectIds",
+  "newSubjects",
+  "experienceYears",
+  "qualification",
+]);
 
 interface TeacherFormProps {
   initialData?: TeacherFormValues & {
     id: string;
   };
-
   onSuccessCallback?: () => void;
-
   open?: boolean;
-
   onOpenChange?: (open: boolean) => void;
-
   hideTrigger?: boolean;
 }
 
@@ -81,8 +107,12 @@ interface ImageKitAuthParams {
   publicKey: string;
 }
 
+const EMPTY_SUBJECTS: NonNullable<
+  ReturnType<typeof useGetAllSubjects>["data"]
+> = [];
+
 // --------------------------------------------------
-// Default Values
+// Helpers
 // --------------------------------------------------
 
 const getDefaultValues = (
@@ -94,14 +124,37 @@ const getDefaultValues = (
   image: initialData?.image ?? null,
   avatarFileId: initialData?.avatarFileId ?? null,
   bio: initialData?.bio ?? "",
-  subject: initialData?.subject ?? [],
+  subjectIds: initialData?.subjectIds ?? [],
+  newSubjects: initialData?.newSubjects ?? [],
   experienceYears: initialData?.experienceYears ?? 1,
   qualification: initialData?.qualification ?? "",
 });
 
-// --------------------------------------------------
-// ImageKit Authenticator
-// --------------------------------------------------
+function applyServerFieldErrors(
+  error: unknown,
+  setError: UseFormSetError<TeacherFormValues>,
+) {
+  if (!(error instanceof ActionError)) return;
+
+  if (error.errors) {
+    for (const [field, messages] of Object.entries(error.errors)) {
+      if (TEACHER_FORM_FIELDS.has(field) && messages?.[0]) {
+        setError(field as TeacherFormField, {
+          type: "server",
+          message: messages[0],
+        });
+      }
+    }
+    return;
+  }
+
+  if (error.field && TEACHER_FORM_FIELDS.has(error.field)) {
+    setError(error.field as TeacherFormField, {
+      type: "server",
+      message: error.message,
+    });
+  }
+}
 
 async function authenticator(): Promise<ImageKitAuthParams> {
   const response = await fetch("/api/upload-auth", {
@@ -128,66 +181,62 @@ export default function TeacherForm({
   onOpenChange,
   hideTrigger = false,
 }: TeacherFormProps) {
-  // Dialog State
+  const queryClient = useQueryClient();
+
   const [internalOpen, setInternalOpen] = useState(false);
 
   const isControlled = controlledOpen !== undefined;
-
   const open = isControlled ? controlledOpen : internalOpen;
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-
-  // Subject Input
   const [subjectInput, setSubjectInput] = useState("");
+  const [subjectsOpen, setSubjectsOpen] = useState(false);
 
-  // Refs
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Edit Mode
   const isEditing = Boolean(initialData);
 
-  // --------------------------------------------------
-  // Mutations
-  // --------------------------------------------------
-
+  // Queries & Mutations
+  const {
+    data: availableSubjects = EMPTY_SUBJECTS,
+    isLoading: isLoadingSubjects,
+    isError: isSubjectsError,
+  } = useGetAllSubjects(open);
   const createTeacherMutation = useCreateTeacher();
   const updateTeacherMutation = useUpdateTeacher();
 
   const isPending =
     createTeacherMutation.isPending || updateTeacherMutation.isPending;
 
-  // --------------------------------------------------
   // React Hook Form
-  // --------------------------------------------------
-
   const form = useForm<TeacherFormValues>({
     resolver: zodResolver(createTeacherSchema),
     defaultValues: getDefaultValues(initialData),
   });
 
-  const imageUrl = form.watch("image");
-  const selectedSubjects = form.watch("subject") ?? [];
+  const imageUrl = useWatch({ control: form.control, name: "image" });
+  const selectedSubjectIds =
+    useWatch({ control: form.control, name: "subjectIds" }) ?? [];
+  const newSubjects =
+    useWatch({ control: form.control, name: "newSubjects" }) ?? [];
+  const totalSelectedSubjects = selectedSubjectIds.length + newSubjects.length;
 
-  // --------------------------------------------------
-  // Reset Form
-  // --------------------------------------------------
+  const { subjectsById, subjectsByName } = useMemo(() => {
+    const byId = new Map<string, (typeof availableSubjects)[number]>();
+    const byName = new Map<string, (typeof availableSubjects)[number]>();
 
-  useEffect(() => {
-    if (!open) return;
+    for (const subject of availableSubjects) {
+      byId.set(subject.id, subject);
+      byName.set(subject.name.trim().toLowerCase(), subject);
+    }
 
-    form.reset(getDefaultValues(initialData));
+    return { subjectsById: byId, subjectsByName: byName };
+  }, [availableSubjects]);
 
-    setPreviewUrl(null);
-    setSubjectInput("");
-  }, [initialData, open, form]);
-
-  // --------------------------------------------------
   // Cleanup Object URL
-  // --------------------------------------------------
-
   useEffect(() => {
     return () => {
       if (previewUrl) {
@@ -196,28 +245,19 @@ export default function TeacherForm({
     };
   }, [previewUrl]);
 
-  // --------------------------------------------------
-  // Cleanup Upload
-  // --------------------------------------------------
-
+  // Cleanup Active Upload on Unmount
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
     };
   }, []);
 
-  // --------------------------------------------------
   // Image Upload
-  // --------------------------------------------------
-
   async function handleImageUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-
     event.target.value = "";
 
-    if (!file) return;
-
-    if (isUploading || isPending) return;
+    if (!file || isUploading || isPending) return;
 
     if (!ALLOWED_IMAGE_TYPES.some((type) => type === file.type)) {
       toast.error("Only JPEG, PNG and WebP images are allowed.");
@@ -230,11 +270,9 @@ export default function TeacherForm({
     }
 
     const localPreview = URL.createObjectURL(file);
-
     setPreviewUrl(localPreview);
 
     const controller = new AbortController();
-
     abortControllerRef.current = controller;
 
     try {
@@ -249,31 +287,28 @@ export default function TeacherForm({
         fileName: file.name,
         useUniqueFileName: true,
         folder: "/teachers",
-
-        onProgress: (event) => {
+        onProgress: (progressEvent) => {
           const progress =
-            event.total > 0
-              ? Math.round((event.loaded / event.total) * 100)
+            progressEvent.total > 0
+              ? Math.round((progressEvent.loaded / progressEvent.total) * 100)
               : 0;
 
           setUploadProgress(progress);
         },
-
         abortSignal: controller.signal,
       });
 
-      form.setValue("image", uploadResponse.url, {
+      form.setValue("image", uploadResponse.url ?? null, {
         shouldValidate: true,
         shouldDirty: true,
       });
 
-      form.setValue("avatarFileId", uploadResponse.fileId, {
+      form.setValue("avatarFileId", uploadResponse.fileId ?? null, {
         shouldValidate: true,
         shouldDirty: true,
       });
 
       setPreviewUrl(null);
-
       toast.success("Profile image uploaded successfully.");
     } catch (error) {
       setPreviewUrl(null);
@@ -282,8 +317,6 @@ export default function TeacherForm({
         toast.info("Image upload cancelled.");
         return;
       }
-
-      console.error("ImageKit upload failed:", error);
 
       toast.error(
         error instanceof Error
@@ -299,17 +332,9 @@ export default function TeacherForm({
     }
   }
 
-  // --------------------------------------------------
-  // Cancel Upload
-  // --------------------------------------------------
-
   function handleCancelUpload() {
     abortControllerRef.current?.abort();
   }
-
-  // --------------------------------------------------
-  // Remove Image
-  // --------------------------------------------------
 
   function handleRemoveImage() {
     if (isUploading || isPending) return;
@@ -333,35 +358,72 @@ export default function TeacherForm({
     toast.success("Profile image removed.");
   }
 
-  // --------------------------------------------------
-  // Subjects Management
-  // --------------------------------------------------
+  // Subjects Management (Existing + New)
+  function handleToggleExistingSubject(subjectId: string) {
+    if (isPending) return;
 
-  function handleAddSubject() {
-    const subject = subjectInput.trim();
+    const isSelected = selectedSubjectIds.includes(subjectId);
 
-    if (!subject) return;
+    if (isSelected) {
+      form.setValue(
+        "subjectIds",
+        selectedSubjectIds.filter((id) => id !== subjectId),
+        { shouldValidate: true, shouldDirty: true },
+      );
+      return;
+    }
 
-    if (selectedSubjects.length >= 10) {
+    if (totalSelectedSubjects >= 10) {
       toast.error("You can select a maximum of 10 subjects.");
       return;
     }
 
-    const alreadyExists = selectedSubjects.some(
-      (item) => item.toLowerCase() === subject.toLowerCase(),
-    );
+    form.setValue("subjectIds", [...selectedSubjectIds, subjectId], {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+  }
 
-    if (alreadyExists) {
-      toast.error("This subject has already been added.");
+  function handleAddNewSubject() {
+    const subjectName = subjectInput.trim();
+    if (!subjectName) return;
+
+    if (totalSelectedSubjects >= 10) {
+      toast.error("You can select a maximum of 10 subjects.");
       return;
     }
 
-    if (subject.length < 2 || subject.length > 50) {
+    if (subjectName.length < 2 || subjectName.length > 50) {
       toast.error("Subject must contain 2 to 50 characters.");
       return;
     }
 
-    form.setValue("subject", [...selectedSubjects, subject], {
+    const existingSubject = subjectsByName.get(subjectName.toLowerCase());
+
+    if (existingSubject) {
+      if (selectedSubjectIds.includes(existingSubject.id)) {
+        toast.error("This subject is already selected.");
+        return;
+      }
+
+      form.setValue("subjectIds", [...selectedSubjectIds, existingSubject.id], {
+        shouldValidate: true,
+        shouldDirty: true,
+      });
+      setSubjectInput("");
+      return;
+    }
+
+    const alreadyAddedNew = newSubjects.some(
+      (item) => item.toLowerCase() === subjectName.toLowerCase(),
+    );
+
+    if (alreadyAddedNew) {
+      toast.error("This subject has already been added.");
+      return;
+    }
+
+    form.setValue("newSubjects", [...newSubjects, subjectName], {
       shouldValidate: true,
       shouldDirty: true,
     });
@@ -369,76 +431,24 @@ export default function TeacherForm({
     setSubjectInput("");
   }
 
-  function handleRemoveSubject(subjectToRemove: string) {
+  function handleRemoveNewSubject(subjectToRemove: string) {
     form.setValue(
-      "subject",
-      selectedSubjects.filter((subject) => subject !== subjectToRemove),
-      {
-        shouldValidate: true,
-        shouldDirty: true,
-      },
+      "newSubjects",
+      newSubjects.filter((subject) => subject !== subjectToRemove),
+      { shouldValidate: true, shouldDirty: true },
     );
   }
 
   function handleSubjectKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Enter") {
       event.preventDefault();
-      handleAddSubject();
+      handleAddNewSubject();
     }
   }
 
-  // --------------------------------------------------
-  // Submit Form
-  // --------------------------------------------------
-
-  async function onSubmit(values: TeacherFormValues) {
-    if (isUploading) {
-      toast.error("Please wait until image upload completes.");
-      return;
-    }
-
-    try {
-      if (isEditing && initialData) {
-        const result = await updateTeacherMutation.mutateAsync({
-          id: initialData.id,
-          payload: values,
-        });
-
-        if (!result.success) {
-          throw new Error(result.message || "Unable to update teacher.");
-        }
-
-        toast.success("Teacher updated successfully.");
-      } else {
-        const result = await createTeacherMutation.mutateAsync(values);
-
-        if (!result.success) {
-          throw new Error(result.message || "Unable to create teacher.");
-        }
-
-        toast.success("Teacher created successfully.");
-      }
-
-      handleOpenChange(false);
-
-      setPreviewUrl(null);
-
-      onSuccessCallback?.();
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Unable to save teacher. Please try again.",
-      );
-    }
-  }
-
-  // --------------------------------------------------
-  // Dialog Actions
-  // --------------------------------------------------
-
-  function handleOpenChange(nextOpen: boolean) {
-    if (isPending || isUploading) return;
+  // Dialog Open/Close
+  function handleOpenChange(nextOpen: boolean, force = false) {
+    if (!force && (isPending || isUploading)) return;
 
     if (!isControlled) {
       setInternalOpen(nextOpen);
@@ -448,9 +458,9 @@ export default function TeacherForm({
 
     if (!nextOpen) {
       form.reset(getDefaultValues(initialData));
-
       setPreviewUrl(null);
       setSubjectInput("");
+      setSubjectsOpen(false);
 
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -458,16 +468,90 @@ export default function TeacherForm({
     }
   }
 
-  // --------------------------------------------------
-  // Render
-  // --------------------------------------------------
+  // Submit Form
+  async function onSubmit(values: TeacherFormValues) {
+    if (isUploading) {
+      toast.error("Please wait until image upload completes.");
+      return;
+    }
+
+    let subjectIds = [...(values.subjectIds ?? [])];
+    let updatedNewSubjects = [...(values.newSubjects ?? [])];
+    const pendingSubjectName = subjectInput.trim();
+
+    if (pendingSubjectName) {
+      if (pendingSubjectName.length < 2 || pendingSubjectName.length > 50) {
+        toast.error("Subject must contain 2 to 50 characters.");
+        return;
+      }
+
+      const existingSubject = subjectsByName.get(
+        pendingSubjectName.toLowerCase(),
+      );
+
+      if (existingSubject) {
+        if (!subjectIds.includes(existingSubject.id)) {
+          subjectIds = [...subjectIds, existingSubject.id];
+        }
+      } else if (
+        !updatedNewSubjects.some(
+          (subject) =>
+            subject.toLowerCase() === pendingSubjectName.toLowerCase(),
+        )
+      ) {
+        updatedNewSubjects = [...updatedNewSubjects, pendingSubjectName];
+      }
+    }
+
+    if (subjectIds.length + updatedNewSubjects.length > 10) {
+      toast.error("You can select a maximum of 10 subjects.");
+      return;
+    }
+
+    const submitValues = {
+      ...values,
+      subjectIds,
+      newSubjects: updatedNewSubjects,
+    };
+
+    try {
+      if (isEditing && initialData) {
+        await updateTeacherMutation.mutateAsync({
+          id: initialData.id,
+          payload: submitValues,
+        });
+
+        toast.success("Teacher updated successfully.");
+      } else {
+        await createTeacherMutation.mutateAsync(submitValues);
+
+        toast.success("Teacher created successfully.");
+      }
+
+      // Refresh subjects list if new subjects were created alongside the teacher
+      if (submitValues.newSubjects.length > 0) {
+        await queryClient.invalidateQueries({ queryKey: subjectKeys.all });
+      }
+
+      handleOpenChange(false, true);
+      onSuccessCallback?.();
+    } catch (error) {
+      applyServerFieldErrors(error, form.setError);
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to save teacher. Please try again.",
+      );
+    }
+  }
+
+  const subjectsError =
+    form.formState.errors.subjectIds || form.formState.errors.newSubjects;
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      {/* Trigger */}
-
+    <Dialog open={open} onOpenChange={(nextOpen) => handleOpenChange(nextOpen)}>
       {!hideTrigger && (
-        <div className="flex justify-end mb-5">
+        <div className="mb-5 flex justify-end">
           <DialogTrigger
             render={
               <Button>
@@ -489,8 +573,6 @@ export default function TeacherForm({
       )}
 
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[550px]">
-        {/* Header */}
-
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -512,17 +594,16 @@ export default function TeacherForm({
         </DialogHeader>
 
         <form
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit(onSubmit)(event);
+          }}
           className="space-y-6 border-t pt-6"
           noValidate
         >
-          {/* ====================================== */}
           {/* Personal Information */}
-          {/* ====================================== */}
-
           <section className="space-y-4">
             {/* Profile Image */}
-
             <section className="flex flex-col items-center gap-3">
               <div className="group relative">
                 <div className="flex size-24 items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-muted-foreground/30 bg-muted">
@@ -532,7 +613,7 @@ export default function TeacherForm({
                       alt="Teacher profile"
                       width={96}
                       height={96}
-                      unoptimized={!!previewUrl}
+                      unoptimized={Boolean(previewUrl)}
                       className="size-full rounded-full object-cover"
                     />
                   ) : (
@@ -545,7 +626,9 @@ export default function TeacherForm({
                   disabled={isPending || isUploading}
                   onClick={() => fileInputRef.current?.click()}
                   className="absolute bottom-0 right-0 flex size-8 items-center justify-center rounded-full border-2 border-background bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 disabled:opacity-50"
-                  aria-label="Upload profile image"
+                  aria-label={
+                    imageUrl ? "Change profile image" : "Upload profile image"
+                  }
                 >
                   {isUploading ? (
                     <Loader2 className="size-4 animate-spin" />
@@ -586,6 +669,7 @@ export default function TeacherForm({
                     aria-valuenow={uploadProgress}
                     aria-valuemin={0}
                     aria-valuemax={100}
+                    aria-label="Image upload progress"
                   >
                     <div
                       className="h-full rounded-full bg-primary transition-all duration-300"
@@ -622,13 +706,14 @@ export default function TeacherForm({
             </section>
 
             {/* Full Name */}
-
             <Controller
               control={form.control}
               name="name"
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="name">Full Name *</FieldLabel>
+                  <FieldLabel htmlFor="name">
+                    Full Name <span className="text-destructive">*</span>
+                  </FieldLabel>
 
                   <Input
                     {...field}
@@ -646,13 +731,14 @@ export default function TeacherForm({
             />
 
             {/* Email */}
-
             <Controller
               control={form.control}
               name="email"
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="email">Email Address *</FieldLabel>
+                  <FieldLabel htmlFor="email">
+                    Email Address <span className="text-destructive">*</span>
+                  </FieldLabel>
 
                   <div className="relative">
                     <Mail className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -676,13 +762,14 @@ export default function TeacherForm({
             />
 
             {/* Phone Number */}
-
             <Controller
               control={form.control}
               name="phoneNumber"
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="phoneNumber">Phone Number *</FieldLabel>
+                  <FieldLabel htmlFor="phoneNumber">
+                    Phone Number <span className="text-destructive">*</span>
+                  </FieldLabel>
 
                   <div className="relative">
                     <Phone className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -706,28 +793,24 @@ export default function TeacherForm({
             />
           </section>
 
-          {/* ====================================== */}
           {/* Professional Information */}
-          {/* ====================================== */}
-
           <section className="space-y-4">
             <div className="flex items-center gap-2 border-b pb-2">
               <GraduationCap className="size-4 text-muted-foreground" />
-
               <h3 className="text-sm font-semibold">
                 Professional Information
               </h3>
             </div>
 
             {/* Experience */}
-
             <Controller
               control={form.control}
               name="experienceYears"
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
                   <FieldLabel htmlFor="experienceYears">
-                    Experience (Years) *
+                    Experience (Years){" "}
+                    <span className="text-destructive">*</span>
                   </FieldLabel>
 
                   <div className="relative">
@@ -742,14 +825,15 @@ export default function TeacherForm({
                       placeholder="e.g. 5"
                       className="pl-9"
                       disabled={isPending}
-                      value={String(field.value ?? 1)}
-                      onChange={(event) =>
-                        field.onChange(
-                          event.target.value === ""
-                            ? ""
-                            : Number(event.target.value),
-                        )
+                      value={
+                        field.value === undefined || field.value === null
+                          ? ""
+                          : String(field.value)
                       }
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        field.onChange(raw === "" ? "" : Number(raw));
+                      }}
                       aria-invalid={fieldState.invalid}
                     />
                   </div>
@@ -762,7 +846,6 @@ export default function TeacherForm({
             />
 
             {/* Qualification */}
-
             <Controller
               control={form.control}
               name="qualification"
@@ -791,96 +874,201 @@ export default function TeacherForm({
               )}
             />
 
-            {/* Subjects */}
+            {/* Subjects (Searchable Existing + Custom) */}
+            <Field data-invalid={Boolean(subjectsError)}>
+              <FieldLabel htmlFor="subject-selector">
+                Subjects <span className="text-destructive">*</span>
+              </FieldLabel>
 
-            <Controller
-              control={form.control}
-              name="subject"
-              render={({ fieldState }) => (
-                <Field data-invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="subject">Subjects *</FieldLabel>
-
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <BookOpen className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-
-                      <Input
-                        id="subject"
-                        placeholder="e.g. Mathematics"
-                        className="pl-9"
-                        value={subjectInput}
-                        disabled={isPending}
-                        onChange={(event) =>
-                          setSubjectInput(event.target.value)
-                        }
-                        onKeyDown={handleSubjectKeyDown}
-                      />
-                    </div>
-
+              <Popover open={subjectsOpen} onOpenChange={setSubjectsOpen}>
+                <PopoverTrigger
+                  render={
                     <Button
+                      id="subject-selector"
                       type="button"
                       variant="outline"
-                      size="icon"
-                      onClick={handleAddSubject}
+                      role="combobox"
+                      aria-expanded={subjectsOpen}
+                      aria-invalid={Boolean(subjectsError)}
                       disabled={
                         isPending ||
-                        !subjectInput.trim() ||
-                        selectedSubjects.length >= 10
+                        isLoadingSubjects ||
+                        isSubjectsError ||
+                        availableSubjects.length === 0
                       }
-                      aria-label="Add subject"
+                      className="w-full justify-between font-normal"
                     >
-                      <Plus className="size-4" />
+                      <span className="truncate">
+                        {isLoadingSubjects
+                          ? "Loading subjects..."
+                          : isSubjectsError
+                            ? "Unable to load subjects"
+                            : totalSelectedSubjects > 0
+                              ? `${totalSelectedSubjects} subject(s) selected`
+                              : "Select subjects"}
+                      </span>
+
+                      <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
+                    </Button>
+                  }
+                />
+
+                <PopoverContent
+                  className="w-[var(--anchor-width)] p-0"
+                  align="start"
+                >
+                  <Command>
+                    <CommandInput placeholder="Search subjects..." />
+
+                    <CommandList>
+                      <CommandEmpty>No subject found.</CommandEmpty>
+
+                      <CommandGroup heading="Available Subjects">
+                        {availableSubjects.map((subject) => {
+                          const isSelected = selectedSubjectIds.includes(
+                            subject.id,
+                          );
+
+                          return (
+                            <CommandItem
+                              key={subject.id}
+                              value={subject.name}
+                              disabled={
+                                isPending ||
+                                (!isSelected && totalSelectedSubjects >= 10)
+                              }
+                              onSelect={() => {
+                                handleToggleExistingSubject(subject.id);
+                              }}
+                            >
+                              <Check
+                                className={`mr-2 size-4 ${
+                                  isSelected ? "opacity-100" : "opacity-0"
+                                }`}
+                              />
+
+                              {subject.name}
+                            </CommandItem>
+                          );
+                        })}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+
+                  <div className="flex justify-end border-t p-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setSubjectsOpen(false)}
+                      disabled={isPending}
+                    >
+                      Done
                     </Button>
                   </div>
+                </PopoverContent>
+              </Popover>
 
-                  {selectedSubjects.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-2">
-                      {selectedSubjects.map((subject) => (
-                        <span
-                          key={subject}
-                          className="inline-flex items-center gap-1.5 rounded-md border bg-muted px-2.5 py-1 text-xs font-medium"
+              {/* Selected existing subjects */}
+              {selectedSubjectIds.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {selectedSubjectIds.map((subjectId) => {
+                    const subject = subjectsById.get(subjectId);
+
+                    return (
+                      <span
+                        key={subjectId}
+                        className="inline-flex items-center gap-1.5 rounded-md border bg-primary/5 px-2.5 py-1 text-xs font-medium"
+                      >
+                        {subject?.name ?? "Selected subject"}
+
+                        <button
+                          type="button"
+                          disabled={isPending}
+                          onClick={() => handleToggleExistingSubject(subjectId)}
+                          className="text-muted-foreground hover:text-destructive disabled:opacity-50"
+                          aria-label={`Remove ${subject?.name ?? "subject"}`}
                         >
-                          {subject}
-
-                          <button
-                            type="button"
-                            disabled={isPending}
-                            onClick={() => handleRemoveSubject(subject)}
-                            className="text-muted-foreground hover:text-destructive disabled:opacity-50"
-                            aria-label={`Remove ${subject}`}
-                          >
-                            <X className="size-3" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <p className="text-xs text-muted-foreground">
-                    Add 1 to 10 subjects. Press Enter or click +.
-                  </p>
-
-                  {fieldState.error && (
-                    <FieldError errors={[fieldState.error]} />
-                  )}
-                </Field>
+                          <X className="size-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
               )}
-            />
+
+              {/* Add custom subject */}
+              <div className="flex gap-2 pt-2">
+                <div className="relative flex-1">
+                  <BookOpen className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+
+                  <Input
+                    id="newSubject"
+                    placeholder="Add custom subject (e.g. Mathematics)"
+                    className="pl-9"
+                    value={subjectInput}
+                    disabled={isPending}
+                    onChange={(event) => setSubjectInput(event.target.value)}
+                    onKeyDown={handleSubjectKeyDown}
+                  />
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={handleAddNewSubject}
+                  disabled={
+                    isPending ||
+                    !subjectInput.trim() ||
+                    totalSelectedSubjects >= 10
+                  }
+                  aria-label="Add custom subject"
+                >
+                  <Plus className="size-4" />
+                </Button>
+              </div>
+
+              {/* Selected custom subjects */}
+              {newSubjects.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {newSubjects.map((subject) => (
+                    <span
+                      key={subject}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-primary/50 bg-primary/5 px-2.5 py-1 text-xs font-medium"
+                    >
+                      {subject}
+
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => handleRemoveNewSubject(subject)}
+                        className="text-muted-foreground hover:text-destructive disabled:opacity-50"
+                        aria-label={`Remove ${subject}`}
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <p className="text-xs text-muted-foreground">
+                Select existing subjects or add new ones ({totalSelectedSubjects}
+                /10).
+              </p>
+
+              {subjectsError && <FieldError errors={[subjectsError]} />}
+            </Field>
           </section>
 
-          {/* ====================================== */}
           {/* Additional Information */}
-          {/* ====================================== */}
-
           <section className="space-y-4">
             <div className="flex items-center gap-2 border-b pb-2">
               <FileText className="size-4 text-muted-foreground" />
-
               <h3 className="text-sm font-semibold">Additional Information</h3>
             </div>
 
             {/* Bio */}
-
             <Controller
               control={form.control}
               name="bio"
@@ -916,10 +1104,7 @@ export default function TeacherForm({
             />
           </section>
 
-          {/* ====================================== */}
           {/* Form Actions */}
-          {/* ====================================== */}
-
           <DialogFooter className="gap-2 border-t pt-4 sm:gap-2">
             <Button
               type="button"

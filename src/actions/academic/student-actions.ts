@@ -1,99 +1,91 @@
 "use server";
 
+import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { studentService } from "@/server/services/academic/student-service";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
-export async function getTotalStudentsAction() {
+const uuidSchema = z.string().trim().uuid("Invalid batch ID.");
+
+async function authorizeStudentAction(): Promise<ActionResult<never> | null> {
+  const authResult = await requireAdminOrManager();
+
+  if (!authResult.authorized) {
+    return {
+      success: false,
+      code: authResult.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authResult.error ?? "Access denied. You do not have permission to perform this action.",
+      message: authResult.message,
+      status: authResult.status,
+    };
+  }
+
+  return null;
+}
+
+// 1. Get Total Students (Admin / Manager)
+export async function getTotalStudentsAction(): Promise<
+  ActionResult<Awaited<ReturnType<typeof studentService.getTotalStudents>>>
+> {
   try {
-    const authResult = await requireAdminOrManager();
-
-    if (!authResult.authorized) {
-      return {
-        success: false as const,
-        status: authResult.status,
-        error: authResult.message,
-      };
-    }
+    const authError = await authorizeStudentAction();
+    if (authError) return authError;
 
     const totalStudents = await studentService.getTotalStudents();
 
     return {
-      success: true as const,
+      success: true,
       data: totalStudents,
+      status: 200,
     };
-  } catch (error) {
-    console.error("Get total students error:", error);
-
-    return {
-      success: false as const,
-      status: 500,
-      error: "Failed to fetch total students",
-    };
+  } catch (error: unknown) {
+    return handleActionError(error);
   }
 }
 
-export async function getStudentsPerBatchAction() {
+// 2. Get Students Count Per Batch (Admin / Manager)
+export async function getStudentsPerBatchAction(): Promise<
+  ActionResult<Awaited<ReturnType<typeof studentService.getStudentsPerBatch>>>
+> {
   try {
-    const authResult = await requireAdminOrManager();
-
-    if (!authResult.authorized) {
-      return {
-        success: false as const,
-        status: authResult.status,
-        error: authResult.message,
-      };
-    }
+    const authError = await authorizeStudentAction();
+    if (authError) return authError;
 
     const students = await studentService.getStudentsPerBatch();
 
     return {
-      success: true as const,
+      success: true,
       data: students,
+      status: 200,
     };
-  } catch (error) {
-    console.error("Get students per batch error:", error);
-
-    return {
-      success: false as const,
-      status: 500,
-      error: "Failed to fetch students per batch",
-    };
+  } catch (error: unknown) {
+    return handleActionError(error);
   }
 }
 
-export async function getStudentsByBatchIdAction(batchId: string) {
+// 3. Get Students Count by Batch ID (Admin / Manager)
+export async function getStudentsByBatchIdAction(
+  batchId: string,
+): Promise<
+  ActionResult<Awaited<ReturnType<typeof studentService.getStudentsByBatchId>>>
+> {
   try {
-    const authResult = await requireAdminOrManager();
+    const authError = await authorizeStudentAction();
+    if (authError) return authError;
 
-    if (!authResult.authorized) {
-      return {
-        success: false as const,
-        status: authResult.status,
-        error: authResult.message,
-      };
-    }
-
-    if (!batchId?.trim()) {
-      return {
-        success: false as const,
-        status: 400,
-        error: "Batch ID is required",
-      };
-    }
-
-    const totalStudents = await studentService.getStudentsByBatchId(batchId);
+    const validatedBatchId = uuidSchema.parse(batchId);
+    const totalStudents =
+      await studentService.getStudentsByBatchId(validatedBatchId);
 
     return {
-      success: true as const,
+      success: true,
       data: totalStudents,
+      status: 200,
     };
-  } catch (error) {
-    console.error("Get students by batch error:", error);
-
-    return {
-      success: false as const,
-      status: 500,
-      error: "Failed to fetch batch students",
-    };
+  } catch (error: unknown) {
+    return handleActionError(error);
   }
 }

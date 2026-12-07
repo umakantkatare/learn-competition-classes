@@ -2,49 +2,62 @@
 
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
-
-import { TeacherService } from "@/server/services/academic/teacher-service";
-
-import type {
-  CreateTeacherInput,
-  UpdateTeacherInput,
-} from "@/validations/academic/teacher-validations";
-
-import { createTeacherAuthUser } from "@/helper/createTeacherAuthUser";
+import { z } from "zod";
+import { APIError } from "better-auth/api";
 import { requireAdminOrManager } from "@/lib/authorize";
+import { TeacherService } from "@/server/services/academic/teacher-service";
+import {
+  createTeacherSchema,
+  updateTeacherSchema,
+} from "@/validations/academic/teacher-validations";
+import {
+  createTeacherAuthUser,
+  deleteTeacherAuthUser,
+} from "@/helper/createTeacherAuthUser";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const teacherService = new TeacherService();
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+const uuidSchema = z.string().trim().uuid("Invalid teacher profile ID.");
+const userIdSchema = z.string().trim().min(1, "User ID is required.");
 
-// Error handler
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
+// ---------------------------------------------
+// Helpers
+// ---------------------------------------------
+
+function handleTeacherActionError<T = never>(error: unknown): ActionResult<T> {
+  if (error instanceof APIError) {
+    return {
+      success: false,
+      code: error.body?.code ?? "AUTH_ERROR",
+      message: error.message,
+      error: error.message,
+      status: error.statusCode,
+    };
   }
 
-  return "An unexpected error occurred.";
+  return handleActionError<T>(error);
 }
 
-// Unauthorized response
-function unauthorized<T = unknown>(): ActionResult<T> {
-  return {
-    success: false,
-    error: "You are not authorized to perform this action.",
-  };
+async function authorizeTeacherAction(): Promise<ActionResult<never> | null> {
+  const authResult = await requireAdminOrManager();
+
+  if (!authResult.authorized) {
+    return {
+      success: false,
+      code: authResult.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authResult.error ?? "Access denied.",
+      message: authResult.message,
+      status: authResult.status,
+    };
+  }
+
+  return null;
 }
 
-// Validate ID
-function isValidId(id: string): boolean {
-  return typeof id === "string" && id.trim().length > 0;
-}
-
-// Revalidate teacher pages
 function revalidateTeacherPaths(id?: string): void {
   revalidatePath("/admin/teachers");
   revalidatePath("/manager/teachers");
@@ -55,25 +68,24 @@ function revalidateTeacherPaths(id?: string): void {
   }
 }
 
-// 1. CREATE TEACHER
+// 1. Create Teacher (Admin / Manager)
 export async function createTeacherProfileAction(
-  formData: CreateTeacherInput,
-): Promise<ActionResult> {
+  formData: z.input<typeof createTeacherSchema>,
+): Promise<ActionResult<Awaited<ReturnType<TeacherService["createProfile"]>>>> {
   try {
-    const session = await requireAdminOrManager();
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
-    if (!session) {
-      return unauthorized();
-    }
-
+    const validatedData = createTeacherSchema.parse(formData);
     const requestHeaders = await headers();
 
-    const profile = await teacherService.createProfile(formData, {
+    const profile = await teacherService.createProfile(validatedData, {
       createAuthUser: (input) =>
         createTeacherAuthUser({
           ...input,
           headers: requestHeaders,
         }),
+      deleteAuthUser: deleteTeacherAuthUser,
     });
 
     revalidateTeacherPaths();
@@ -82,23 +94,20 @@ export async function createTeacherProfileAction(
       success: true,
       data: profile,
       message: "Teacher created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }
 
-// 2. GET ALL TEACHERS
-export async function getAllTeachersAction(): Promise<ActionResult> {
+// 2. Get All Teachers (Admin / Manager)
+export async function getAllTeachersAction(): Promise<
+  ActionResult<Awaited<ReturnType<TeacherService["getAllTeachers"]>>>
+> {
   try {
-    const session = await requireAdminOrManager();
-
-    if (!session) {
-      return unauthorized();
-    }
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
     const teachers = await teacherService.getAllTeachers();
 
@@ -106,148 +115,111 @@ export async function getAllTeachersAction(): Promise<ActionResult> {
       success: true,
       data: teachers,
       message: "Teachers fetched successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }
 
-// 3. GET TEACHER PROFILE BY ID
+// 3. Get Teacher Profile by ID (Admin / Manager)
 export async function getTeacherProfileByIdAction(
   id: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<TeacherService["getProfileById"]>>>
+> {
   try {
-    const session = await requireAdminOrManager();
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
-    if (!session) {
-      return unauthorized();
-    }
-
-    if (!isValidId(id)) {
-      return {
-        success: false,
-        error: "Teacher profile ID is required.",
-      };
-    }
-
-    const profile = await teacherService.getProfileById(id);
+    const validatedId = uuidSchema.parse(id);
+    const profile = await teacherService.getProfileById(validatedId);
 
     return {
       success: true,
       data: profile,
       message: "Teacher profile fetched successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }
 
-// 4. GET TEACHER PROFILE BY USER ID
+// 4. Get Teacher Profile by User ID (Admin / Manager)
 export async function getTeacherProfileByUserIdAction(
   userId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<TeacherService["getProfileByUserId"]>>>
+> {
   try {
-    const session = await requireAdminOrManager();
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
-    if (!session) {
-      return unauthorized();
-    }
-
-    if (!isValidId(userId)) {
-      return {
-        success: false,
-        error: "User ID is required.",
-      };
-    }
-
-    const profile = await teacherService.getProfileByUserId(userId);
+    const validatedUserId = userIdSchema.parse(userId);
+    const profile = await teacherService.getProfileByUserId(validatedUserId);
 
     return {
       success: true,
       data: profile,
       message: "Teacher profile fetched successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }
 
-// 5. UPDATE TEACHER PROFILE
+// 5. Update Teacher Profile (Admin / Manager)
 export async function updateTeacherProfileAction(
   id: string,
-  formData: UpdateTeacherInput,
-): Promise<ActionResult> {
+  formData: z.input<typeof updateTeacherSchema>,
+): Promise<ActionResult<Awaited<ReturnType<TeacherService["updateProfile"]>>>> {
   try {
-    const session = await requireAdminOrManager();
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
-    if (!session) {
-      return unauthorized();
-    }
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateTeacherSchema.parse(formData);
 
-    if (!isValidId(id)) {
-      return {
-        success: false,
-        error: "Teacher profile ID is required.",
-      };
-    }
+    const updatedProfile = await teacherService.updateProfile(
+      validatedId,
+      validatedData,
+    );
 
-    const updatedProfile = await teacherService.updateProfile(id, formData);
-
-    revalidateTeacherPaths(id);
+    revalidateTeacherPaths(validatedId);
 
     return {
       success: true,
       data: updatedProfile,
       message: "Teacher profile updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }
 
-// 6. DELETE TEACHER PROFILE
+// 6. Delete Teacher Profile (Admin / Manager)
 export async function deleteTeacherProfileAction(
   id: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<TeacherService["deleteProfile"]>>>> {
   try {
-    const session = await requireAdminOrManager();
+    const authError = await authorizeTeacherAction();
+    if (authError) return authError;
 
-    if (!session) {
-      return unauthorized();
-    }
+    const validatedId = uuidSchema.parse(id);
+    const deletedProfile = await teacherService.deleteProfile(validatedId);
 
-    if (!isValidId(id)) {
-      return {
-        success: false,
-        error: "Teacher profile ID is required.",
-      };
-    }
-
-    const deletedProfile = await teacherService.deleteProfile(id);
-
-    revalidateTeacherPaths(id);
+    revalidateTeacherPaths(validatedId);
 
     return {
       success: true,
       data: deletedProfile,
       message: "Teacher profile deleted successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleTeacherActionError(error);
   }
 }

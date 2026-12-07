@@ -1,96 +1,127 @@
 import {
   ExamCategoryRepository,
-  NewExamCategory,
-  UpdateExamCategory,
+  type NewExamCategory,
+  type UpdateExamCategory,
 } from "@/server/repositories/academic/exam-category-repository";
+import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class ExamCategoryService {
-  private readonly categoryRepo: ExamCategoryRepository;
+  constructor(
+    private readonly categoryRepo = new ExamCategoryRepository(),
+  ) {}
 
-  constructor() {
-    this.categoryRepo = new ExamCategoryRepository();
-  }
+  private handleUniqueError(error: unknown): never {
+    const pgError = getPgError(error);
 
-  // Create category
-  async createCategory(data: NewExamCategory) {
-    const existingCategory = await this.categoryRepo.findBySlug(data.slug);
+    if (pgError?.code === "23505") {
+      const constraint = pgError.constraint ?? "";
+      const detail = pgError.detail ?? "";
 
-    if (existingCategory) {
-      throw new Error("An exam category with this slug already exists.");
+      if (constraint.includes("slug") || detail.includes("(slug)")) {
+        throw new AppError(
+          "An exam category with this slug already exists.",
+          409,
+          "DUPLICATE_SLUG",
+          "slug",
+        );
+      }
+
+      if (constraint.includes("name") || detail.includes("(name)")) {
+        throw new AppError(
+          "An exam category with this name already exists.",
+          409,
+          "DUPLICATE_NAME",
+          "name",
+        );
+      }
+
+      throw new AppError(
+        "Exam category already exists.",
+        409,
+        "CONFLICT",
+      );
     }
 
-    return this.categoryRepo.create(data);
+    throw error;
   }
 
-  // Get category by ID
+  async createCategory(data: NewExamCategory) {
+    try {
+      const created = await this.categoryRepo.create(data);
+
+      if (!created) {
+        throw new AppError(
+          "Failed to create exam category.",
+          500,
+          "CREATE_FAILED",
+        );
+      }
+
+      return created;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleUniqueError(error);
+    }
+  }
+
   async getCategoryById(id: string) {
     const category = await this.categoryRepo.findById(id);
 
     if (!category) {
-      throw new Error("Exam category not found.");
+      throw new AppError("Exam category not found.", 404, "NOT_FOUND");
     }
 
     return category;
   }
 
-  // Get category by slug
   async getCategoryBySlug(slug: string) {
     const category = await this.categoryRepo.findBySlug(slug);
 
     if (!category) {
-      throw new Error("Exam category not found.");
+      throw new AppError("Exam category not found.", 404, "NOT_FOUND");
     }
 
     return category;
   }
 
-  // Get all categories (active and inactive)
   async getAllCategories() {
     return this.categoryRepo.findAllCategories();
   }
 
-  // Get active categories for public pages
   async getActiveCategories() {
     return this.categoryRepo.findAllActive();
   }
 
-  // Update category
   async updateCategory(id: string, data: UpdateExamCategory) {
-    const category = await this.categoryRepo.findById(id);
-
-    if (!category) {
-      throw new Error("Exam category not found.");
+    if (Object.keys(data).length === 0) {
+      throw new AppError(
+        "At least one field is required to update a category.",
+        400,
+        "EMPTY_UPDATE",
+      );
     }
 
-    if (data.slug && data.slug !== category.slug) {
-      const existingCategory = await this.categoryRepo.findBySlug(data.slug);
+    try {
+      const updated = await this.categoryRepo.update(id, data);
 
-      if (existingCategory && existingCategory.id !== id) {
-        throw new Error("Another exam category is already using this slug.");
+      if (!updated) {
+        throw new AppError("Exam category not found.", 404, "NOT_FOUND");
       }
-    }
 
-    return this.categoryRepo.update(id, data);
+      return updated;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleUniqueError(error);
+    }
   }
 
-  // Deactivate category instead of permanently deleting it
   async deactivateCategory(id: string) {
-    const category = await this.categoryRepo.findById(id);
+    const deactivated = await this.categoryRepo.deactivate(id);
 
-    if (!category) {
-      throw new Error("Exam category not found.");
+    if (!deactivated) {
+      throw new AppError("Exam category not found.", 404, "NOT_FOUND");
     }
 
-    if (!category.isActive) {
-      return category;
-    }
-
-    const deactivatedCategory = await this.categoryRepo.deactivate(id);
-
-    if (!deactivatedCategory) {
-      throw new Error("Failed to deactivate exam category.");
-    }
-
-    return deactivatedCategory;
+    return deactivated;
   }
 }

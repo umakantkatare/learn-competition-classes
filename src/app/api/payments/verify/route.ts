@@ -1,109 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
-
 import { auth } from "@/lib/auth";
 import { PaymentService } from "@/server/services/academic/payment-service";
 import { verifyRazorpayPaymentSchema } from "@/validations/academic/payment-validation";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const paymentService = new PaymentService();
 
-const NO_STORE_HEADERS = {
-  "Cache-Control": "no-store",
-};
-
-type ErrorResponse = {
-  success: false;
-  error: string;
-  code?: string;
-};
-
-class PaymentRouteError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number,
-    public readonly code: string,
-  ) {
-    super(message);
-    this.name = "PaymentRouteError";
-  }
-}
-
-function jsonError(message: string, status: number, code?: string) {
-  const body: ErrorResponse = {
-    success: false,
-    error: message,
-    ...(code ? { code } : {}),
-  };
-
-  return NextResponse.json(body, {
-    status,
-    headers: NO_STORE_HEADERS,
-  });
-}
-
-function jsonSuccess<T>(data: T, message: string) {
-  return NextResponse.json(
-    {
-      success: true,
-      message,
-      data,
-    },
-    {
-      status: 200,
-      headers: NO_STORE_HEADERS,
-    },
-  );
-}
-
-function handleRouteError(error: unknown) {
-  if (error instanceof PaymentRouteError) {
-    return jsonError(error.message, error.statusCode, error.code);
-  }
-
-  console.error("[POST /api/payments/verify] Unexpected error:", error);
-
-  return jsonError(
-    "Payment verification failed. Please try again.",
-    500,
-    "PAYMENT_VERIFICATION_FAILED",
-  );
-}
-
+// POST /api/payments/verify
 export async function POST(req: NextRequest) {
   try {
-    // 1. Authenticate the user.
     const session = await auth.api.getSession({
       headers: await headers(),
     });
 
-    if (!session) {
-      return jsonError("Authentication required.", 401, "UNAUTHENTICATED");
-    }
-
-    // 2. Parse the request body.
-    let body: unknown;
-
-    try {
-      body = await req.json();
-    } catch {
-      return jsonError("Invalid JSON request body.", 400, "INVALID_JSON");
-    }
-
-    // 3. Validate request data.
-    const validation = verifyRazorpayPaymentSchema.safeParse(body);
-
-    if (!validation.success) {
-      return jsonError(
-        validation.error.issues[0]?.message ??
-          "Invalid payment verification data.",
-        400,
-        "VALIDATION_ERROR",
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "UNAUTHORIZED",
+          message: "Authentication required.",
+          error: "Authentication required.",
+        },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const { orderId, razorpayPaymentId, razorpaySignature } = validation.data;
+    const body: unknown = await req.json();
+    const { orderId, razorpayPaymentId, razorpaySignature } =
+      verifyRazorpayPaymentSchema.parse(body);
 
-    // 4. Verify payment and process enrollment.
     const result = await paymentService.verifyAndProcessPayment(
       orderId,
       razorpayPaymentId,
@@ -111,9 +37,15 @@ export async function POST(req: NextRequest) {
       session.user.id,
     );
 
-    // 5. Return a consistent success response.
-    return jsonSuccess(result.payment, result.message);
-  } catch (error) {
-    return handleRouteError(error);
+    return NextResponse.json(
+      {
+        success: true,
+        message: result.message,
+        data: result.payment,
+      },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error: unknown) {
+    return handleApiError(error);
   }
 }

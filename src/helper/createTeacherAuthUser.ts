@@ -73,3 +73,7 @@ export async function createTeacherAuthUser({
     email: newUser.user.email,
   };
 }
+
+export async function deleteTeacherAuthUser(userId: string) {
+  await db.delete(user).where(eq(user.id, userId));
+}

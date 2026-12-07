@@ -1,56 +1,94 @@
 import {
   LectureRepository,
-  NewLecture,
-  UpdateLecture,
+  type NewLecture,
+  type UpdateLecture,
 } from "@/server/repositories/academic/lecture-repository";
-
-import { SubjectRepository } from "@/server/repositories/academic/subject-repository";
 import { ChapterRepository } from "@/server/repositories/academic/chapter-repository";
-import { TeacherRepository } from "@/server/repositories/academic/teacher-repository";
+import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class LectureService {
-  private readonly lectureRepo: LectureRepository;
-  private readonly subjectRepo: SubjectRepository;
-  private readonly chapterRepo: ChapterRepository;
-  private readonly teacherRepo: TeacherRepository;
+  constructor(
+    private readonly lectureRepo = new LectureRepository(),
+    private readonly chapterRepo = new ChapterRepository(),
+  ) {}
 
-  constructor() {
-    this.lectureRepo = new LectureRepository();
-    this.subjectRepo = new SubjectRepository();
-    this.chapterRepo = new ChapterRepository();
-    this.teacherRepo = new TeacherRepository();
+  private handleDbError(error: unknown): never {
+    const pgError = getPgError(error);
+
+    if (pgError?.code === "23503") {
+      const constraint = pgError.constraint ?? "";
+
+      if (constraint.includes("subject")) {
+        throw new AppError(
+          "The specified subject does not exist.",
+          404,
+          "SUBJECT_NOT_FOUND",
+          "subjectId",
+        );
+      }
+
+      if (constraint.includes("chapter")) {
+        throw new AppError(
+          "The specified chapter does not exist.",
+          404,
+          "CHAPTER_NOT_FOUND",
+          "chapterId",
+        );
+      }
+
+      if (constraint.includes("teacher")) {
+        throw new AppError(
+          "The specified teacher does not exist.",
+          404,
+          "TEACHER_NOT_FOUND",
+          "teacherId",
+        );
+      }
+
+      throw new AppError(
+        "Cannot perform this action because related records exist.",
+        409,
+        "LECTURE_IN_USE",
+      );
+    }
+
+    if (pgError?.code === "23514") {
+      throw new AppError(
+        "Duration must be greater than 0.",
+        400,
+        "INVALID_DURATION",
+        "durationMinutes",
+      );
+    }
+
+    throw error;
   }
 
-  // Validate lecture relationships
-  private async validateRelationships(data: {
-    subjectId: string;
-    chapterId: string;
-    teacherId: string;
-  }) {
-    const [subject, chapter, teacher] = await Promise.all([
-      this.subjectRepo.findById(data.subjectId),
-      this.chapterRepo.findById(data.chapterId),
-      this.teacherRepo.findById(data.teacherId),
-    ]);
-
-    if (!subject) {
-      throw new Error("The specified subject does not exist.");
-    }
+  private async ensureChapterBelongsToSubject(
+    chapterId: string,
+    subjectId: string,
+  ) {
+    const chapter = await this.chapterRepo.findById(chapterId);
 
     if (!chapter) {
-      throw new Error("The specified chapter does not exist.");
+      throw new AppError(
+        "The specified chapter does not exist.",
+        404,
+        "CHAPTER_NOT_FOUND",
+        "chapterId",
+      );
     }
 
-    if (chapter.subjectId !== data.subjectId) {
-      throw new Error("The chapter does not belong to the specified subject.");
-    }
-
-    if (!teacher) {
-      throw new Error("The specified teacher does not exist.");
+    if (chapter.subjectId !== subjectId) {
+      throw new AppError(
+        "The chapter does not belong to the specified subject.",
+        400,
+        "CHAPTER_SUBJECT_MISMATCH",
+        "chapterId",
+      );
     }
   }
 
-  // Validate lecture fields and LIVE scheduling rules
   private validateLectureData(data: {
     title: string;
     durationMinutes: number | null;
@@ -58,124 +96,190 @@ export class LectureService {
     scheduledAt: Date | null;
   }) {
     if (!data.title.trim()) {
-      throw new Error("Lecture title cannot be empty.");
+      throw new AppError(
+        "Lecture title cannot be empty.",
+        400,
+        "INVALID_TITLE",
+        "title",
+      );
     }
 
     if (
       data.durationMinutes !== null &&
-      (!Number.isFinite(data.durationMinutes) || data.durationMinutes < 0)
+      (!Number.isInteger(data.durationMinutes) || data.durationMinutes <= 0)
     ) {
-      throw new Error("Lecture duration must be a non-negative number.");
+      throw new AppError(
+        "Lecture duration must be a positive whole number.",
+        400,
+        "INVALID_DURATION",
+        "durationMinutes",
+      );
     }
 
     if (data.lectureType === "LIVE" && !data.scheduledAt) {
-      throw new Error("Scheduled date/time is required for LIVE lectures.");
+      throw new AppError(
+        "Scheduled date/time is required for LIVE lectures.",
+        400,
+        "SCHEDULE_REQUIRED",
+        "scheduledAt",
+      );
     }
 
     if (data.scheduledAt === null && data.lectureType !== "VOD") {
-      throw new Error("Only VOD lectures can have no scheduled date/time.");
+      throw new AppError(
+        "Only VOD lectures can have no scheduled date/time.",
+        400,
+        "INVALID_SCHEDULE",
+        "scheduledAt",
+      );
     }
   }
 
-  // Create lecture
   async createLecture(data: NewLecture) {
-    await this.validateRelationships({
-      subjectId: data.subjectId,
-      chapterId: data.chapterId,
-      teacherId: data.teacherId,
-    });
+    const lectureType = data.lectureType ?? "LIVE";
 
     this.validateLectureData({
       title: data.title,
       durationMinutes: data.durationMinutes ?? null,
-      lectureType: data.lectureType ?? "",
+      lectureType,
       scheduledAt: data.scheduledAt ?? null,
     });
 
-    return this.lectureRepo.create({
-      ...data,
-      title: data.title.trim(),
-    });
+    await this.ensureChapterBelongsToSubject(data.chapterId, data.subjectId);
+
+    try {
+      const created = await this.lectureRepo.create({
+        ...data,
+        lectureType,
+        title: data.title.trim(),
+      });
+
+      if (!created) {
+        throw new AppError("Failed to create lecture.", 500, "CREATE_FAILED");
+      }
+
+      return created;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
   }
 
-  // Get lecture by ID
   async getLectureById(id: string) {
-    const lecture = await this.lectureRepo.findById(id);
+    const existing = await this.lectureRepo.findById(id);
 
-    if (!lecture) {
-      throw new Error("Lecture not found.");
+    if (!existing) {
+      throw new AppError("Lecture not found.", 404, "NOT_FOUND");
     }
 
-    return lecture;
+    return existing;
   }
 
-  // Get lectures by chapter
   async getLecturesByChapter(chapterId: string) {
-    const chapter = await this.chapterRepo.findById(chapterId);
+    const [chapter, rows] = await Promise.all([
+      this.chapterRepo.findById(chapterId),
+      this.lectureRepo.findByChapterId(chapterId),
+    ]);
 
     if (!chapter) {
-      throw new Error("Chapter not found.");
+      throw new AppError(
+        "Chapter not found.",
+        404,
+        "CHAPTER_NOT_FOUND",
+        "chapterId",
+      );
     }
 
-    return this.lectureRepo.findByChapterId(chapterId);
+    return rows.map(({ lecture: l, teacher }) => ({
+      ...l,
+      teacher,
+    }));
   }
 
-  // Update lecture
+  async getLecturesByBatch(batchId: string) {
+    const rows = await this.lectureRepo.findByBatchId(batchId);
+    return rows.map(({ lecture: l, teacher }) => ({
+      ...l,
+      teacher,
+    }));
+  }
+
   async updateLecture(id: string, data: UpdateLecture) {
-    const existingLecture = await this.lectureRepo.findById(id);
-
-    if (!existingLecture) {
-      throw new Error("Lecture not found.");
-    }
-
     if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a lecture.");
+      throw new AppError(
+        "At least one field is required to update a lecture.",
+        400,
+        "EMPTY_UPDATE",
+      );
     }
 
-    // Merge existing state with partial updates
+    const existing = await this.lectureRepo.findById(id);
+
+    if (!existing) {
+      throw new AppError("Lecture not found.", 404, "NOT_FOUND");
+    }
+
     const merged = {
-      subjectId: data.subjectId ?? existingLecture.subjectId,
-      chapterId: data.chapterId ?? existingLecture.chapterId,
-      teacherId: data.teacherId ?? existingLecture.teacherId,
-      title: data.title ?? existingLecture.title,
-      durationMinutes: data.durationMinutes ?? existingLecture.durationMinutes,
-      lectureType: data.lectureType ?? existingLecture.lectureType,
+      subjectId: data.subjectId ?? existing.subjectId,
+      chapterId: data.chapterId ?? existing.chapterId,
+      title: data.title ?? existing.title,
+      durationMinutes:
+        data.durationMinutes !== undefined
+          ? data.durationMinutes
+          : existing.durationMinutes,
+      lectureType: data.lectureType ?? existing.lectureType,
       scheduledAt:
         data.scheduledAt !== undefined
           ? data.scheduledAt
-          : existingLecture.scheduledAt,
+          : existing.scheduledAt,
     };
 
-    await this.validateRelationships({
-      subjectId: merged.subjectId,
-      chapterId: merged.chapterId,
-      teacherId: merged.teacherId,
-    });
-
     this.validateLectureData(merged);
+
+    // Sirf tab check karo jab subjectId ya chapterId badal raha ho
+    if (
+      merged.chapterId !== existing.chapterId ||
+      merged.subjectId !== existing.subjectId
+    ) {
+      await this.ensureChapterBelongsToSubject(
+        merged.chapterId,
+        merged.subjectId,
+      );
+    }
 
     const updateData: UpdateLecture = {
       ...data,
       ...(data.title !== undefined ? { title: data.title.trim() } : {}),
     };
 
-    const updatedLecture = await this.lectureRepo.update(id, updateData);
+    try {
+      const updated = await this.lectureRepo.update(id, updateData);
 
-    if (!updatedLecture) {
-      throw new Error("Failed to update lecture.");
+      if (!updated) {
+        throw new AppError("Lecture not found.", 404, "NOT_FOUND");
+      }
+
+      return updated;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
-
-    return updatedLecture;
   }
 
-  // Delete lecture
   async deleteLecture(id: string) {
-    const existingLecture = await this.lectureRepo.findById(id);
+    try {
+      const deleted = await this.lectureRepo.delete(id);
 
-    if (!existingLecture) {
-      throw new Error("Lecture not found.");
+      if (!deleted) {
+        throw new AppError("Lecture not found.", 404, "NOT_FOUND");
+      }
+
+      return deleted;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
     }
-
-    return this.lectureRepo.delete(id);
   }
 }
+
+export const lectureService = new LectureService();

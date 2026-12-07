@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Image from "next/image";
 import {
   Search,
   MoreHorizontal,
@@ -14,11 +15,11 @@ import {
   AlertTriangle,
   UserRound,
 } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   useGetAllManagers,
   useDeleteManagerProfile,
+  type ManagersListData,
 } from "@/hooks/academic/use-managers";
 
 import ManagerForm from "./manager-form";
@@ -28,7 +29,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-
 import {
   Card,
   CardContent,
@@ -36,7 +36,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-
 import {
   Table,
   TableBody,
@@ -45,14 +44,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
 import {
   AlertDialog,
   AlertDialogAction,
@@ -65,22 +62,29 @@ import {
 } from "@/components/ui/alert-dialog";
 
 // --------------------------------------------------
-// Types
+// Types & Helpers
 // --------------------------------------------------
 
-interface Manager {
-  managerProfileId: string;
-  name: string;
-  email: string;
-  phone?: string | null;
-  phoneNumber?: string | null;
-  employeeCode: string;
-  image?: string | null;
-  avatarFileId?: string | null;
+type ManagerItem = ManagersListData[number];
+
+function getManagerPhone(manager: ManagerItem): string {
+  if (
+    "phoneNumber" in manager &&
+    typeof manager.phoneNumber === "string" &&
+    manager.phoneNumber
+  ) {
+    return manager.phoneNumber;
+  }
+
+  if ("phone" in manager && manager.phone) {
+    return manager.phone;
+  }
+
+  return "";
 }
 
 // --------------------------------------------------
-// Loading Skeleton
+// Subcomponents
 // --------------------------------------------------
 
 function ManagerListSkeleton() {
@@ -92,10 +96,6 @@ function ManagerListSkeleton() {
     </div>
   );
 }
-
-// --------------------------------------------------
-// Empty State
-// --------------------------------------------------
 
 function ManagerEmptyState({ isSearching }: { isSearching: boolean }) {
   return (
@@ -119,10 +119,6 @@ function ManagerEmptyState({ isSearching }: { isSearching: boolean }) {
   );
 }
 
-// --------------------------------------------------
-// Error State
-// --------------------------------------------------
-
 function ManagerErrorState({
   onRetry,
   isFetching,
@@ -140,7 +136,6 @@ function ManagerErrorState({
 
       <div className="space-y-1">
         <h3 className="font-semibold">Failed to load managers</h3>
-
         <p className="text-sm text-muted-foreground">{message}</p>
       </div>
 
@@ -154,17 +149,13 @@ function ManagerErrorState({
   );
 }
 
-// --------------------------------------------------
-// Delete Confirmation Dialog
-// --------------------------------------------------
-
 function DeleteManagerDialog({
   manager,
   isDeleting,
   onClose,
   onConfirm,
 }: {
-  manager: Manager | null;
+  manager: ManagerItem | null;
   isDeleting: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -230,7 +221,7 @@ function DeleteManagerDialog({
 
 export default function ManagerList() {
   const {
-    data: managers,
+    data: managers = [],
     isLoading,
     isError,
     error,
@@ -241,29 +232,24 @@ export default function ManagerList() {
   const deleteManagerMutation = useDeleteManagerProfile();
 
   const [search, setSearch] = useState("");
-
-  const [selectedManager, setSelectedManager] = useState<Manager | null>(null);
-
-  const [managerToDelete, setManagerToDelete] = useState<Manager | null>(null);
+  const [selectedManager, setSelectedManager] = useState<ManagerItem | null>(
+    null,
+  );
+  const [managerToDelete, setManagerToDelete] = useState<ManagerItem | null>(
+    null,
+  );
 
   const isDeleting = deleteManagerMutation.isPending;
 
-  // --------------------------------------------------
-  // Search Managers
-  // --------------------------------------------------
-
   const filteredManagers = useMemo(() => {
-    const list = (managers ?? []) as Manager[];
     const query = search.trim().toLowerCase();
+    if (!query) return managers;
 
-    if (!query) return list;
-
-    return list.filter((manager) =>
+    return managers.filter((manager) =>
       [
         manager.name,
         manager.email,
-        manager.phone,
-        manager.phoneNumber,
+        getManagerPhone(manager),
         manager.employeeCode,
       ].some((value) =>
         String(value ?? "")
@@ -273,47 +259,24 @@ export default function ManagerList() {
     );
   }, [managers, search]);
 
-  // --------------------------------------------------
-  // Refresh
-  // --------------------------------------------------
-
   function handleRefresh() {
     void refetch();
   }
-
-  // --------------------------------------------------
-  // Delete Manager
-  // --------------------------------------------------
 
   async function handleDeleteManager() {
     if (!managerToDelete || isDeleting) return;
 
     try {
       await deleteManagerMutation.mutateAsync(managerToDelete.managerProfileId);
-
-      toast.success("Manager deleted successfully.");
-
       setManagerToDelete(null);
-
-      void refetch();
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Unable to delete manager. Please try again.",
-      );
+    } catch {
+      // Mutation hook already handles error toast.
     }
   }
-
-  // --------------------------------------------------
-  // Render
-  // --------------------------------------------------
 
   return (
     <>
       <Card className="rounded-card border-border/70 bg-card shadow-sm">
-        {/* Header */}
-
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
             <CardTitle className="flex items-center gap-2 text-xl font-semibold">
@@ -328,8 +291,6 @@ export default function ManagerList() {
             </CardDescription>
           </div>
 
-          {/* Search */}
-
           <div className="relative w-full sm:max-w-xs">
             <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
 
@@ -343,25 +304,19 @@ export default function ManagerList() {
           </div>
         </CardHeader>
 
-        {/* Content */}
-
         <CardContent>
           {isLoading ? (
             <ManagerListSkeleton />
           ) : isError ? (
             <ManagerErrorState
               message={
-                error instanceof Error
-                  ? error.message
-                  : "Something went wrong while fetching managers."
+                error.message || "Something went wrong while fetching managers."
               }
               onRetry={handleRefresh}
               isFetching={isFetching}
             />
           ) : (
             <>
-              {/* Results Toolbar */}
-
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-2">
                   <Badge variant="secondary" className="rounded-full px-3 py-1">
@@ -400,63 +355,50 @@ export default function ManagerList() {
                 </Button>
               </div>
 
-              {/* Empty State */}
-
               {filteredManagers.length === 0 ? (
                 <ManagerEmptyState isSearching={Boolean(search.trim())} />
               ) : (
-                /* Manager Table */
-
-                <div className="relative w-full max-w-full max-h-[500px] overflow-auto rounded-section border border-border">
-                  <Table className="min-w-[800px] w-full">
-                    {/* Table Header */}
-
+                <div className="relative max-h-[500px] w-full max-w-full overflow-auto rounded-section border border-border">
+                  <Table className="w-full min-w-[800px]">
                     <TableHeader className="sticky top-0 z-10 bg-muted">
                       <TableRow className="hover:bg-transparent">
                         <TableHead className="min-w-48 font-semibold">
                           Manager
                         </TableHead>
-
                         <TableHead className="min-w-56 font-semibold">
                           Email
                         </TableHead>
-
                         <TableHead className="min-w-40 font-semibold">
                           Phone
                         </TableHead>
-
                         <TableHead className="min-w-36 font-semibold">
                           Employee ID
                         </TableHead>
-
                         <TableHead className="w-16 text-right font-semibold">
                           Actions
                         </TableHead>
                       </TableRow>
                     </TableHeader>
 
-                    {/* Table Body */}
-
                     <TableBody>
                       {filteredManagers.map((manager) => {
-                        const phone = manager.phoneNumber ?? manager.phone;
+                        const phone = getManagerPhone(manager);
 
                         return (
                           <TableRow
                             key={manager.managerProfileId}
                             className="transition-colors hover:bg-accent/40"
                           >
-                            {/* Manager */}
-
                             <TableCell>
                               <div className="flex items-center gap-3">
                                 <div className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted">
                                   {manager.image ? (
-                                    <img
+                                    <Image
                                       src={manager.image}
                                       alt={`${manager.name} profile`}
+                                      width={40}
+                                      height={40}
                                       className="size-full object-cover"
-                                      loading="lazy"
                                     />
                                   ) : (
                                     <UserRound className="size-5 text-muted-foreground" />
@@ -467,7 +409,6 @@ export default function ManagerList() {
                                   <p className="truncate font-medium text-foreground">
                                     {manager.name || "—"}
                                   </p>
-
                                   <p className="text-xs text-muted-foreground">
                                     Manager
                                   </p>
@@ -475,29 +416,21 @@ export default function ManagerList() {
                               </div>
                             </TableCell>
 
-                            {/* Email */}
-
                             <TableCell>
                               <div className="flex items-center gap-2 text-muted-foreground">
                                 <Mail className="size-4 shrink-0" />
-
                                 <span className="truncate">
                                   {manager.email || "—"}
                                 </span>
                               </div>
                             </TableCell>
 
-                            {/* Phone */}
-
                             <TableCell>
                               <div className="flex items-center gap-2 text-muted-foreground">
                                 <Phone className="size-4 shrink-0" />
-
                                 <span>{phone || "—"}</span>
                               </div>
                             </TableCell>
-
-                            {/* Employee Code */}
 
                             <TableCell>
                               <Badge
@@ -508,8 +441,6 @@ export default function ManagerList() {
                                 {manager.employeeCode || "—"}
                               </Badge>
                             </TableCell>
-
-                            {/* Actions */}
 
                             <TableCell className="text-right">
                               <DropdownMenu>
@@ -557,7 +488,6 @@ export default function ManagerList() {
       </Card>
 
       {/* Edit Manager Dialog */}
-
       <ManagerForm
         key={selectedManager?.managerProfileId ?? "manager-edit"}
         open={Boolean(selectedManager)}
@@ -568,8 +498,7 @@ export default function ManagerList() {
                 id: selectedManager.managerProfileId,
                 name: selectedManager.name,
                 email: selectedManager.email,
-                phoneNumber:
-                  selectedManager.phoneNumber ?? selectedManager.phone ?? "",
+                phoneNumber: getManagerPhone(selectedManager),
                 employeeCode: selectedManager.employeeCode,
                 image: selectedManager.image ?? null,
                 avatarFileId: selectedManager.avatarFileId ?? null,
@@ -581,14 +510,10 @@ export default function ManagerList() {
             setSelectedManager(null);
           }
         }}
-        onSuccessCallback={() => {
-          setSelectedManager(null);
-          void refetch();
-        }}
+        onSuccessCallback={() => setSelectedManager(null)}
       />
 
       {/* Delete Confirmation */}
-
       <DeleteManagerDialog
         manager={managerToDelete}
         isDeleting={isDeleting}

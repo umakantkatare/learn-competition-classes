@@ -74,6 +74,7 @@ export default function Error({
           <Button
             variant="outline"
             className="gap-2"
+            nativeButton={false}
             render={<Link href="/" />}
           >
             <Home className="size-4" />

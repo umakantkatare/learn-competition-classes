@@ -1,20 +1,3 @@
-// import { neon } from "@neondatabase/serverless";
-// import { drizzle } from "drizzle-orm/neon-http";
-
-// const databaseUrl = process.env.DATABASE_URL;
-
-// if (!databaseUrl) {
-//   throw new Error("DATABASE_URL is not configured");
-// }
-
-// const sql = neon(databaseUrl);
-
-// export const db = drizzle({
-//   client: sql,
-// });
-
-// export type Database = typeof db;
-
 import { Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 
@@ -32,14 +15,20 @@ function createDatabase() {
     connectionTimeoutMillis: 10_000,
   });
 
+  pool.on("error", (err:any) => {
+    console.error("[DB POOL ERROR]", err);
+  });
+
   if (process.env.NODE_ENV === "development") {
-    setInterval(() => {
+    const interval = setInterval(() => {
       console.log("[DB POOL STATS]", {
         total: pool.totalCount,
         idle: pool.idleCount,
         waiting: pool.waitingCount,
       });
     }, 5000);
+
+    interval.unref();
   }
 
   const db = drizzle({
@@ -67,15 +56,15 @@ function getDatabase(): DatabaseInstance {
 export const db = new Proxy({} as DatabaseInstance["db"], {
   get(_target, property) {
     const database = getDatabase().db;
+    const value = Reflect.get(database, property, database);
 
-    return Reflect.get(database, property, database);
+    return typeof value === "function" ? value.bind(database) : value;
   },
 });
 
 export const pool = new Proxy({} as Pool, {
   get(_target, property) {
     const databasePool = getDatabase().pool;
-
     const value = Reflect.get(databasePool, property, databasePool);
 
     return typeof value === "function" ? value.bind(databasePool) : value;

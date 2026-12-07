@@ -2,15 +2,9 @@ import "server-only";
 
 import { db } from "@/db";
 import { batch, enrollment } from "@/db/schema/academic-schema";
-
 import { and, desc, eq } from "drizzle-orm";
 
-// ---------------------------------------------
-// Types
-// ---------------------------------------------
-
 export type Enrollment = typeof enrollment.$inferSelect;
-
 type EnrollmentInsert = typeof enrollment.$inferInsert;
 
 export type CreateEnrollmentData = Pick<
@@ -22,36 +16,23 @@ export type UpdateEnrollment = Partial<
   Pick<Enrollment, "status" | "expiresAt">
 >;
 
-// Transaction executor
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
 export type DbExecutor = typeof db | DbTransaction;
 
-// ---------------------------------------------
-// Enrollment Repository
-// ---------------------------------------------
-
 export class EnrollmentRepository {
-  // ---------------------------------------------
-  // Create Enrollment
-  // ---------------------------------------------
-
-  async create(data: CreateEnrollmentData): Promise<Enrollment> {
-    const [result] = await db.insert(enrollment).values(data).returning();
-
-    if (!result) {
-      throw new Error("Failed to create enrollment.");
-    }
-
+  async create(
+    data: CreateEnrollmentData,
+    executor: DbExecutor = db,
+  ): Promise<Enrollment> {
+    const [result] = await executor.insert(enrollment).values(data).returning();
     return result;
   }
 
-  // ---------------------------------------------
-  // Find Enrollment By ID
-  // ---------------------------------------------
-
-  async findById(id: string): Promise<Enrollment | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Enrollment | undefined> {
+    const [result] = await executor
       .select()
       .from(enrollment)
       .where(eq(enrollment.id, id))
@@ -60,22 +41,18 @@ export class EnrollmentRepository {
     return result;
   }
 
-  // ---------------------------------------------
-  // Get All User Enrollments
-  // ---------------------------------------------
-
-  async findUserEnrollments(userId: string): Promise<Enrollment[]> {
-    return db
+  async findUserEnrollments(
+    userId: string,
+    executor: DbExecutor = db,
+  ): Promise<Enrollment[]> {
+    return executor
       .select()
       .from(enrollment)
       .where(eq(enrollment.userId, userId))
       .orderBy(desc(enrollment.createdAt));
   }
 
-  // ---------------------------------------------
-  // Get User Active Enrollments With Batch
-  // ---------------------------------------------
-
+  // My Batches: single innerJoin query (zero N+1)
   async findUserEnrollmentsWithBatch(
     userId: string,
     executor: DbExecutor = db,
@@ -93,15 +70,12 @@ export class EnrollmentRepository {
       .orderBy(desc(enrollment.createdAt));
   }
 
-  // ---------------------------------------------
-  // Check Enrollment By User And Batch
-  // ---------------------------------------------
-
   async checkEnrollment(
     userId: string,
     batchId: string,
+    executor: DbExecutor = db,
   ): Promise<Enrollment | undefined> {
-    const [result] = await db
+    const [result] = await executor
       .select()
       .from(enrollment)
       .where(
@@ -113,15 +87,12 @@ export class EnrollmentRepository {
     return result;
   }
 
-  // ---------------------------------------------
-  // Find Active Enrollment
-  // ---------------------------------------------
-
   async findActiveEnrollment(
     userId: string,
     batchId: string,
+    executor: DbExecutor = db,
   ): Promise<Enrollment | undefined> {
-    const [result] = await db
+    const [result] = await executor
       .select()
       .from(enrollment)
       .where(
@@ -130,22 +101,18 @@ export class EnrollmentRepository {
           eq(enrollment.batchId, batchId),
           eq(enrollment.status, "ACTIVE"),
         ),
-      );
+      )
+      .limit(1);
 
     return result;
   }
 
-  // ---------------------------------------------
-  // Update Enrollment
-  // ---------------------------------------------
-
   async update(
     id: string,
     data: UpdateEnrollment,
+    executor: DbExecutor = db,
   ): Promise<Enrollment | undefined> {
-    this.validateUpdateData(data);
-
-    const [result] = await db
+    const [result] = await executor
       .update(enrollment)
       .set(data)
       .where(eq(enrollment.id, id))
@@ -153,20 +120,6 @@ export class EnrollmentRepository {
 
     return result;
   }
-
-  // ---------------------------------------------
-  // Update Validation
-  // ---------------------------------------------
-
-  private validateUpdateData(data: UpdateEnrollment): void {
-    const hasValidField = Object.values(data).some(
-      (value) => value !== undefined,
-    );
-
-    if (!hasValidField) {
-      throw new Error(
-        "At least one field is required to update an enrollment.",
-      );
-    }
-  }
 }
+
+export const enrollmentRepository = new EnrollmentRepository();

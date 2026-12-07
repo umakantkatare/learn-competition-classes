@@ -2,182 +2,229 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
 import { ExaminationService } from "@/server/services/academic/examination-service";
 import {
   createExaminationSchema,
   updateExaminationSchema,
-} from "@/validations/academic/academic-validations";
-import { headers } from "next/headers";
-import { auth } from "@/lib/auth";
+} from "@/validations/academic/examination-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const examinationService = new ExaminationService();
+const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+function revalidateExaminationPaths(id?: string, categoryId?: string) {
+  revalidatePath("/");
+  revalidatePath("/admin/examinations");
+  revalidatePath("/manager/examinations");
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
+  if (id) {
+    revalidatePath(`/admin/examinations/${id}`);
+    revalidatePath(`/manager/examinations/${id}`);
   }
 
-  if (error instanceof Error) {
-    return error.message;
+  if (categoryId) {
+    revalidatePath(`/admin/exam-categories/${categoryId}`);
+    revalidatePath(`/manager/exam-categories/${categoryId}`);
   }
-
-  return "An unexpected error occurred.";
 }
 
-// 1. Create Examination
+// 1. Create Examination (Admin / Manager only)
 export async function createExaminationAction(
-  formData: z.infer<typeof createExaminationSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof createExaminationSchema>,
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["createExamination"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authorization = await requireAdminOrManager();
 
-    const parsed = createExaminationSchema.safeParse(formData);
-
-    if (!parsed.success) {
+    if (!authorization.authorized) {
       return {
         success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        error: authorization.error ?? "Authorization failed.",
+        message: authorization.message,
+        status: authorization.status,
       };
     }
 
-    const examination = await examinationService.createExamination(parsed.data);
+    const validatedData = createExaminationSchema.parse(formData);
+    const examination =
+      await examinationService.createExamination(validatedData);
 
-    revalidatePath("/admin/examinations");
-    revalidatePath(`/admin/exam-categories/${parsed.data.categoryId}`);
+    revalidateExaminationPaths(examination.id, validatedData.categoryId);
 
     return {
       success: true,
       data: examination,
       message: "Examination created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// get examination with category fields
-export async function getAllExaminationsAction(): Promise<ActionResult> {
+// 2. Get All Examinations (with category fields)
+export async function getAllExaminationsAction(
+  onlyActive = true,
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["getAllExaminations"]>>>> {
   try {
-    const examinations = await examinationService.getAllExaminations();
+    if (!onlyActive) {
+      const authorization = await requireAdminOrManager();
 
-    return { success: true, data: examinations };
+      if (!authorization.authorized) {
+        return {
+          success: false,
+          code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+          error: authorization.error ?? "Authorization failed.",
+          message: authorization.message,
+          status: authorization.status,
+        };
+      }
+    }
+
+    const examinations = await examinationService.getAllExaminations();
+    const data = onlyActive
+      ? examinations.filter((exam) => exam.isActive)
+      : examinations;
+
+    return { success: true, data, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 2. Update Examination
+// 3. Update Examination (Admin / Manager only)
 export async function updateExaminationAction(
   id: string,
   formData: z.infer<typeof updateExaminationSchema>,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["updateExamination"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authorization = await requireAdminOrManager();
 
-    if (!id?.trim()) {
-      return { success: false, error: "Examination ID is required." };
-    }
-
-    const parsed = updateExaminationSchema.safeParse(formData);
-
-    if (!parsed.success) {
+    if (!authorization.authorized) {
       return {
         success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        error: authorization.error ?? "Authorization failed.",
+        message: authorization.message,
+        status: authorization.status,
       };
     }
 
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateExaminationSchema.parse(formData);
+
     const examination = await examinationService.updateExamination(
-      id,
-      parsed.data,
+      validatedId,
+      validatedData,
     );
 
-    revalidatePath("/admin/examinations");
-    revalidatePath(`/admin/examinations/${id}`);
+    revalidateExaminationPaths(validatedId, examination.categoryId);
 
     return {
       success: true,
       data: examination,
       message: "Examination updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 3. Get Examinations by Category
+// 4. Get Examinations by Category
 export async function getExaminationsByCategoryAction(
   categoryId: string,
-): Promise<ActionResult> {
+  onlyActive = true,
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["getExaminationsByCategory"]>>>> {
   try {
-    if (!categoryId?.trim()) {
-      return { success: false, error: "Category ID is required." };
+    if (!onlyActive) {
+      const authorization = await requireAdminOrManager();
+
+      if (!authorization.authorized) {
+        return {
+          success: false,
+          code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+          error: authorization.error ?? "Authorization failed.",
+          message: authorization.message,
+          status: authorization.status,
+        };
+      }
     }
 
-    // This method must return only active examinations for public use.
-    const examinations =
-      await examinationService.getExaminationsByCategory(categoryId);
+    const validatedCategoryId = uuidSchema.parse(categoryId);
 
-    return { success: true, data: examinations };
+    const examinations = onlyActive
+      ? await examinationService.getActiveExaminationsByCategory(
+          validatedCategoryId,
+        )
+      : await examinationService.getExaminationsByCategory(validatedCategoryId);
+
+    return { success: true, data: examinations, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 4. Get Examination by Slug
+// 5. Get Examination by Slug
 export async function getExaminationBySlugAction(
   slug: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["getExaminationBySlug"]>>>> {
   try {
-    if (!slug?.trim()) {
-      return { success: false, error: "Examination slug is required." };
+    const normalizedSlug = slug?.trim().toLowerCase();
+
+    if (!normalizedSlug) {
+      return {
+        success: false,
+        code: "INVALID_SLUG",
+        error: "Examination slug is required.",
+        message: "Examination slug is required.",
+        status: 400,
+      };
     }
 
-    const examination = await examinationService.getExaminationBySlug(slug);
+    const examination =
+      await examinationService.getExaminationBySlug(normalizedSlug);
 
-    return { success: true, data: examination };
+    return { success: true, data: examination, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 5. Deactivate Examination
+// 6. Deactivate Examination (Admin / Manager only)
 export async function deactivateExaminationAction(
   id: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<Awaited<ReturnType<ExaminationService["deactivateExamination"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
+    const authorization = await requireAdminOrManager();
+
+    if (!authorization.authorized) {
+      return {
+        success: false,
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        error: authorization.error ?? "Authorization failed.",
+        message: authorization.message,
+        status: authorization.status,
+      };
     }
 
-    if (!id?.trim()) {
-      return { success: false, error: "Examination ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const examination =
+      await examinationService.deactivateExamination(validatedId);
 
-    const examination = await examinationService.deactivateExamination(id);
-
-    revalidatePath("/admin/examinations");
-    revalidatePath(`/admin/examinations/${id}`);
+    revalidateExaminationPaths(validatedId, examination.categoryId);
 
     return {
       success: true,
       data: examination,
       message: "Examination deactivated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }

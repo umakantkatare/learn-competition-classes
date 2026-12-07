@@ -1,27 +1,27 @@
 import { db } from "@/db";
-import { payments } from "@/db/schema/academic-schema";
-import { eq, desc } from "drizzle-orm";
+import { batch, orders, payments } from "@/db/schema/academic-schema";
+import { desc, eq } from "drizzle-orm";
 
 export type Payment = typeof payments.$inferSelect;
 export type NewPayment = typeof payments.$inferInsert;
+export type UpdatePayment = Partial<
+  Omit<NewPayment, "id" | "orderId" | "userId" | "createdAt">
+>;
 
-export type UpdatePayment = Partial<Omit<NewPayment, "id">>;
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
 
 export class PaymentRepository {
-  // Create payment record
-  async create(data: NewPayment): Promise<Payment> {
-    const [result] = await db.insert(payments).values(data).returning();
-
-    if (!result) {
-      throw new Error("Failed to create payment record");
-    }
-
+  async create(data: NewPayment, executor: DbExecutor = db): Promise<Payment> {
+    const [result] = await executor.insert(payments).values(data).returning();
     return result;
   }
 
-  // Find payment by internal ID
-  async findById(id: string): Promise<Payment | undefined> {
-    const [result] = await db
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Payment | undefined> {
+    const [result] = await executor
       .select()
       .from(payments)
       .where(eq(payments.id, id))
@@ -30,22 +30,11 @@ export class PaymentRepository {
     return result;
   }
 
-  // Find payment by order ID
-  async findByOrderId(orderId: string): Promise<Payment | undefined> {
-    const [result] = await db
-      .select()
-      .from(payments)
-      .where(eq(payments.orderId, orderId))
-      .limit(1);
-
-    return result;
-  }
-
-  // Find payment by Razorpay payment ID
   async findByRazorpayPaymentId(
     razorpayPaymentId: string,
+    executor: DbExecutor = db,
   ): Promise<Payment | undefined> {
-    const [result] = await db
+    const [result] = await executor
       .select()
       .from(payments)
       .where(eq(payments.razorpayPaymentId, razorpayPaymentId))
@@ -54,22 +43,47 @@ export class PaymentRepository {
     return result;
   }
 
-  // Get all payments for a user, newest first
-  async findByUserId(userId: string): Promise<Payment[]> {
-    return db
+  async findAllByOrderId(
+    orderId: string,
+    executor: DbExecutor = db,
+  ): Promise<Payment[]> {
+    return executor
       .select()
       .from(payments)
+      .where(eq(payments.orderId, orderId))
+      .orderBy(desc(payments.createdAt));
+  }
+
+  // User ki payment history + order & batch details (1 query, zero N+1)
+  async findByUserId(userId: string, executor: DbExecutor = db) {
+    return executor
+      .select({
+        id: payments.id,
+        orderId: payments.orderId,
+        amount: payments.amount,
+        paymentMethod: payments.paymentMethod,
+        status: payments.status,
+        razorpayPaymentId: payments.razorpayPaymentId,
+        createdAt: payments.createdAt,
+        batch: {
+          id: batch.id,
+          title: batch.title,
+          slug: batch.slug,
+        },
+      })
+      .from(payments)
+      .innerJoin(orders, eq(payments.orderId, orders.id))
+      .innerJoin(batch, eq(orders.batchId, batch.id))
       .where(eq(payments.userId, userId))
       .orderBy(desc(payments.createdAt));
   }
 
-  // Update payment record
-  async update(id: string, data: UpdatePayment): Promise<Payment | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a payment");
-    }
-
-    const [result] = await db
+  async update(
+    id: string,
+    data: UpdatePayment,
+    executor: DbExecutor = db,
+  ): Promise<Payment | undefined> {
+    const [result] = await executor
       .update(payments)
       .set(data)
       .where(eq(payments.id, id))
@@ -78,25 +92,12 @@ export class PaymentRepository {
     return result;
   }
 
-  // Find all payment attempts for an order, newest first.
-  async findAllByOrderId(orderId: string): Promise<Payment[]> {
-    return db
-      .select()
-      .from(payments)
-      .where(eq(payments.orderId, orderId))
-      .orderBy(desc(payments.createdAt));
-  }
-
-  // Update a payment using its Razorpay payment ID.
   async updateByRazorpayPaymentId(
     razorpayPaymentId: string,
     data: UpdatePayment,
+    executor: DbExecutor = db,
   ): Promise<Payment | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a payment");
-    }
-
-    const [result] = await db
+    const [result] = await executor
       .update(payments)
       .set(data)
       .where(eq(payments.razorpayPaymentId, razorpayPaymentId))
@@ -105,3 +106,5 @@ export class PaymentRepository {
     return result;
   }
 }
+
+export const paymentRepository = new PaymentRepository();

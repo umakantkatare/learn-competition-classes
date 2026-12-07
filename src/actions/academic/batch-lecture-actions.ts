@@ -1,201 +1,178 @@
 "use server";
 
-import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
-import { auth } from "@/lib/auth";
+import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchLectureService } from "@/server/services/academic/batch-lecture-service";
 import { batchLectureSchema } from "@/validations/academic/academic-validations";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const batchLectureService = new BatchLectureService();
-
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
-  }
-
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "An unexpected error occurred.";
-}
-
-async function requireAdminOrManager(): Promise<boolean> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  return ["ADMIN", "MANAGER"].includes(session?.user?.role ?? "");
-}
+const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
 const bulkAssignmentSchema = z.object({
-  batchId: z.string().trim().min(1, "Batch ID is required."),
-  lectureIds: z.array(z.string().trim().min(1)).min(1).max(500),
+  batchId: z.string().trim().uuid("Invalid batch ID."),
+  lectureIds: z
+    .array(z.string().trim().uuid("Invalid lecture ID."))
+    .min(1, "At least one lecture ID is required.")
+    .max(500, "Cannot assign more than 500 lectures at once."),
 });
 
-// 1. Assign one lecture to a batch
+function revalidateBatchLecturePaths(batchId: string, lectureIds: string[] = []) {
+  revalidatePath(`/admin/batches/${batchId}`);
+  revalidatePath(`/manager/batches/${batchId}`);
+  revalidatePath("/admin/lectures");
+  revalidatePath("/manager/lectures");
+
+  for (const lectureId of new Set(lectureIds)) {
+    revalidatePath(`/admin/lectures/${lectureId}`);
+    revalidatePath(`/manager/lectures/${lectureId}`);
+  }
+}
+
+async function authorizeBatchLectureAction(): Promise<ActionResult<never> | null> {
+  const authorization = await requireAdminOrManager();
+
+  if (!authorization.authorized) {
+    return {
+      success: false,
+      code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authorization.error ?? "You do not have permission to perform this action.",
+      message: authorization.message,
+      status: authorization.status,
+    };
+  }
+
+  return null;
+}
+
+// 1. Assign One Lecture to a Batch (Admin / Manager)
 export async function assignLectureToBatchAction(
-  formData: z.infer<typeof batchLectureSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof batchLectureSchema>,
+): Promise<
+  ActionResult<Awaited<ReturnType<BatchLectureService["assignLectureToBatch"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeBatchLectureAction();
+    if (authError) return authError;
 
-    const parsed = batchLectureSchema.safeParse(formData);
-
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
+    const { batchId, lectureId } = batchLectureSchema.parse(formData);
 
     const assignment = await batchLectureService.assignLectureToBatch(
-      parsed.data.batchId,
-      parsed.data.lectureId,
+      batchId,
+      lectureId,
     );
 
-    revalidatePath(`/admin/batches/${parsed.data.batchId}`);
-    revalidatePath(`/admin/lectures/${parsed.data.lectureId}`);
+    revalidateBatchLecturePaths(batchId, [lectureId]);
 
     return {
       success: true,
       data: assignment,
       message: "Lecture assigned to batch successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 2. Assign multiple lectures to a batch
+// 2. Assign Multiple Lectures to a Batch (Admin / Manager)
 export async function assignMultipleLecturesAction(
   batchId: string,
   lectureIds: string[],
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<
+    Awaited<ReturnType<BatchLectureService["assignMultipleLectures"]>>
+  >
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeBatchLectureAction();
+    if (authError) return authError;
 
-    const parsed = bulkAssignmentSchema.safeParse({
-      batchId,
-      lectureIds,
-    });
-
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    const uniqueLectureIds = [...new Set(parsed.data.lectureIds)];
+    const validated = bulkAssignmentSchema.parse({ batchId, lectureIds });
+    const uniqueLectureIds = [...new Set(validated.lectureIds)];
 
     const assignments = await batchLectureService.assignMultipleLectures(
-      parsed.data.batchId,
+      validated.batchId,
       uniqueLectureIds,
     );
 
-    revalidatePath(`/admin/batches/${parsed.data.batchId}`);
-
-    for (const lectureId of uniqueLectureIds) {
-      revalidatePath(`/admin/lectures/${lectureId}`);
-    }
+    revalidateBatchLecturePaths(validated.batchId, uniqueLectureIds);
 
     return {
       success: true,
       data: assignments,
       message: `${assignments.length} new lecture assignment(s) created.`,
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 3. Remove a lecture from a batch
+// 3. Remove a Lecture from a Batch (Admin / Manager)
 export async function removeLectureFromBatchAction(
-  formData: z.infer<typeof batchLectureSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof batchLectureSchema>,
+): Promise<ActionResult<void>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeBatchLectureAction();
+    if (authError) return authError;
 
-    const parsed = batchLectureSchema.safeParse(formData);
+    const { batchId, lectureId } = batchLectureSchema.parse(formData);
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
+    await batchLectureService.removeLectureFromBatch(batchId, lectureId);
 
-    await batchLectureService.removeLectureFromBatch(
-      parsed.data.batchId,
-      parsed.data.lectureId,
-    );
-
-    revalidatePath(`/admin/batches/${parsed.data.batchId}`);
-    revalidatePath(`/admin/lectures/${parsed.data.lectureId}`);
+    revalidateBatchLecturePaths(batchId, [lectureId]);
 
     return {
       success: true,
       message: "Lecture removed from batch successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 4. Get lectures assigned to a batch — Admin/Manager
+// 4. Get Lectures Assigned to a Batch (Admin / Manager)
 export async function getLecturesForBatchAction(
   batchId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<BatchLectureService["getLecturesForBatch"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeBatchLectureAction();
+    if (authError) return authError;
 
-    if (!batchId?.trim()) {
-      return { success: false, error: "Batch ID is required." };
-    }
+    const validatedBatchId = uuidSchema.parse(batchId);
+    const lectures =
+      await batchLectureService.getLecturesForBatch(validatedBatchId);
 
-    const lectures = await batchLectureService.getLecturesForBatch(batchId);
-
-    return { success: true, data: lectures };
+    return { success: true, data: lectures, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 5. Get batches containing a lecture — Admin/Manager
+// 5. Get Batches Containing a Lecture (Admin / Manager)
 export async function getBatchesForLectureAction(
   lectureId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<Awaited<ReturnType<BatchLectureService["getBatchesForLecture"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeBatchLectureAction();
+    if (authError) return authError;
 
-    if (!lectureId?.trim()) {
-      return { success: false, error: "Lecture ID is required." };
-    }
+    const validatedLectureId = uuidSchema.parse(lectureId);
+    const batches =
+      await batchLectureService.getBatchesForLecture(validatedLectureId);
 
-    const batches = await batchLectureService.getBatchesForLecture(lectureId);
-
-    return { success: true, data: batches };
+    return { success: true, data: batches, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }

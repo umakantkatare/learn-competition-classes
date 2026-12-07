@@ -1,31 +1,63 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { BatchService } from "@/server/services/academic/batch-service";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const batchService = new BatchService();
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+function isValidCronAuth(authHeader: string | null, secret: string): boolean {
+  if (!authHeader) return false;
+
+  const expected = Buffer.from(`Bearer ${secret}`);
+  const received = Buffer.from(authHeader);
+
+  if (expected.length !== received.length) return false;
+
+  return timingSafeEqual(expected, received);
+}
+
+// GET /api/cron/update-batch-status
 export async function GET(req: NextRequest) {
   try {
-    // 1. Verify cron authorization
     const cronSecret = process.env.CRON_SECRET;
-    const authHeader = req.headers.get("authorization");
 
-    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    if (!cronSecret) {
+      console.error("[CRON] CRON_SECRET is not configured.");
       return NextResponse.json(
         {
           success: false,
-          error: "Unauthorized cron request.",
+          code: "CRON_CONFIG_ERROR",
+          message: "Cron configuration error.",
+          error: "Cron configuration error.",
         },
-        { status: 401 },
+        { status: 500, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    // 2. Update batch statuses
+    const authHeader = req.headers.get("authorization");
+
+    if (!isValidCronAuth(authHeader, cronSecret)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "UNAUTHORIZED",
+          message: "Unauthorized cron request.",
+          error: "Unauthorized cron request.",
+        },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     const result = await batchService.updateBatchStatuses();
 
-    // 3. Return success response
+    revalidatePath("/admin/batches");
+    revalidatePath("/manager/batches");
+    revalidatePath("/batches");
+
     return NextResponse.json(
       {
         success: true,
@@ -34,23 +66,10 @@ export async function GET(req: NextRequest) {
       },
       {
         status: 200,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: { "Cache-Control": "no-store" },
       },
     );
   } catch (error: unknown) {
-    console.error("GET /api/cron/update-batch-status error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to update batch statuses.",
-      },
-      { status: 500 },
-    );
+    return handleApiError(error);
   }
 }

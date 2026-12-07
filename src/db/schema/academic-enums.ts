@@ -37,6 +37,15 @@ export const paymentStatusEnum = pgEnum("payment_status", [
   "REFUNDED",
 ]);
 
+export const paymentMethodEnum = pgEnum("payment_method", [
+  "UPI",
+  "CARD",
+  "NETBANKING",
+  "WALLET",
+  "EMI",
+  "OTHER",
+]);
+
 export const enrollmentStatusEnum = pgEnum("enrollment_status", [
   "ACTIVE",
   "EXPIRED",

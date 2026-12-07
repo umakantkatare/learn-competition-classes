@@ -1,25 +1,21 @@
 import "server-only";
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-
+import { db } from "@/db";
 import { razorpay } from "@/lib/razorpay";
-
+import { AppError } from "@/helper/errors/app-error";
 import {
   PaymentRepository,
+  type DbExecutor,
   type NewPayment,
   type Payment,
 } from "@/server/repositories/academic/payment-repository";
-
 import {
   OrderRepository,
   type Order,
 } from "@/server/repositories/academic/order-repository";
-
 import { EnrollmentService } from "@/server/services/academic/enrollment-service";
-
-// --------------------------------------------------
-// Types
-// --------------------------------------------------
+import type { PaymentMethod } from "@/validations/academic/payment-validation";
 
 type VerifyPaymentResult = {
   success: true;
@@ -33,24 +29,13 @@ type FailedPaymentResult = {
   payment: Payment;
 };
 
-// --------------------------------------------------
-// Custom Error
-// --------------------------------------------------
-
-export class PaymentServiceError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number,
-    public readonly code: string,
-  ) {
-    super(message);
-    this.name = "PaymentServiceError";
-  }
-}
-
-// --------------------------------------------------
-// Payment Service
-// --------------------------------------------------
+const RAZORPAY_METHOD_MAP: Record<string, PaymentMethod> = {
+  upi: "UPI",
+  card: "CARD",
+  netbanking: "NETBANKING",
+  wallet: "WALLET",
+  emi: "EMI",
+};
 
 export class PaymentService {
   constructor(
@@ -60,40 +45,26 @@ export class PaymentService {
   ) {}
 
   // ------------------------------------------------
-  // 1. Validation Helpers
+  // Helpers
   // ------------------------------------------------
 
-  private validateRequiredString(value: string, fieldName: string): void {
-    if (typeof value !== "string" || value.trim().length === 0) {
-      throw new PaymentServiceError(
-        `${fieldName} is required.`,
-        400,
-        "INVALID_INPUT",
-      );
-    }
+  private mapPaymentMethod(method?: string | null): PaymentMethod {
+    if (!method) return "OTHER";
+    return RAZORPAY_METHOD_MAP[method.toLowerCase()] ?? "OTHER";
   }
-
-  // ------------------------------------------------
-  // 2. Currency Helpers
-  // ------------------------------------------------
 
   private toPaise(amount: string | number): number {
     const value = String(amount).trim();
 
     if (!/^\d+(?:\.\d{1,2})?$/.test(value)) {
-      throw new PaymentServiceError(
-        "Invalid payment amount.",
-        400,
-        "INVALID_AMOUNT",
-      );
+      throw new AppError("Invalid payment amount.", 400, "INVALID_AMOUNT");
     }
 
     const [rupees, fraction = ""] = value.split(".");
-
     const paise = Number(`${rupees}${fraction.padEnd(2, "0")}`);
 
     if (!Number.isSafeInteger(paise) || paise <= 0) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Payment amount must be positive.",
         400,
         "INVALID_AMOUNT",
@@ -103,10 +74,6 @@ export class PaymentService {
     return paise;
   }
 
-  // ------------------------------------------------
-  // 3. Razorpay Signature Verification
-  // ------------------------------------------------
-
   private verifyRazorpaySignature(
     razorpayOrderId: string,
     razorpayPaymentId: string,
@@ -115,7 +82,7 @@ export class PaymentService {
     const secret = process.env.RAZORPAY_KEY_SECRET;
 
     if (!secret) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Razorpay secret is not configured.",
         500,
         "RAZORPAY_CONFIGURATION_ERROR",
@@ -143,10 +110,6 @@ export class PaymentService {
     return timingSafeEqual(expectedSignature, receivedSignature);
   }
 
-  // ------------------------------------------------
-  // 4. Verify Payment with Razorpay
-  // ------------------------------------------------
-
   private async fetchVerifiedPayment(
     razorpayOrderId: string,
     razorpayPaymentId: string,
@@ -160,78 +123,76 @@ export class PaymentService {
     );
 
     if (!isValid) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Invalid Razorpay payment signature.",
         400,
         "INVALID_SIGNATURE",
       );
     }
 
-    let payment;
-
+    let rzpPayment;
     try {
-      payment = await razorpay.payments.fetch(razorpayPaymentId);
+      rzpPayment = await razorpay.payments.fetch(razorpayPaymentId);
     } catch (error) {
       console.error("[PaymentService] Razorpay fetch failed:", error);
-
-      throw new PaymentServiceError(
+      throw new AppError(
         "Unable to verify payment with Razorpay.",
         502,
         "RAZORPAY_FETCH_FAILED",
       );
     }
 
-    if (payment.order_id !== razorpayOrderId) {
-      throw new PaymentServiceError(
+    if (rzpPayment.order_id !== razorpayOrderId) {
+      throw new AppError(
         "Payment does not belong to this order.",
         400,
         "ORDER_MISMATCH",
       );
     }
 
-    if (payment.currency !== "INR") {
-      throw new PaymentServiceError(
+    if (rzpPayment.currency !== "INR") {
+      throw new AppError(
         "Payment currency does not match INR.",
         400,
         "CURRENCY_MISMATCH",
       );
     }
 
-    if (payment.amount !== expectedAmount) {
-      throw new PaymentServiceError(
+    if (rzpPayment.amount !== expectedAmount) {
+      throw new AppError(
         "Payment amount does not match the order amount.",
         400,
         "AMOUNT_MISMATCH",
       );
     }
 
-    if (payment.status !== "captured" || payment.captured !== true) {
-      throw new PaymentServiceError(
+    if (rzpPayment.status !== "captured" || rzpPayment.captured !== true) {
+      throw new AppError(
         "Payment has not been captured successfully.",
         409,
         "PAYMENT_NOT_CAPTURED",
       );
     }
 
-    return payment;
+    return rzpPayment;
   }
 
   // ------------------------------------------------
-  // 5. Create Pending Payment
+  // Create Pending Payment Attempt
   // ------------------------------------------------
 
   async createPayment(data: NewPayment): Promise<Payment> {
-    this.validateRequiredString(data.orderId, "Order ID");
-    this.validateRequiredString(data.userId, "User ID");
-
-    const order = await this.orderRepo.findById(data.orderId);
+    const [order, attempts] = await Promise.all([
+      this.orderRepo.findById(data.orderId),
+      this.paymentRepo.findAllByOrderId(data.orderId),
+    ]);
 
     if (!order) {
-      throw new PaymentServiceError("Order not found.", 404, "ORDER_NOT_FOUND");
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
     if (order.userId !== data.userId) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Payment user does not match order owner.",
         403,
         "ORDER_ACCESS_DENIED",
@@ -239,7 +200,7 @@ export class PaymentService {
     }
 
     if (order.status !== "PENDING") {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Only pending orders can be paid.",
         409,
         "ORDER_NOT_PAYABLE",
@@ -247,63 +208,67 @@ export class PaymentService {
     }
 
     if (this.toPaise(data.amount) !== this.toPaise(order.amount)) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Payment amount does not match order amount.",
         400,
         "AMOUNT_MISMATCH",
       );
     }
 
-    // Reuse an existing pending attempt
-    const attempts = await this.paymentRepo.findAllByOrderId(order.id);
+    const pendingAttempt = attempts.find((a) => a.status === "PENDING");
+    if (pendingAttempt) return pendingAttempt;
 
-    const pendingAttempt = attempts.find(
-      (attempt) => attempt.status === "PENDING",
-    );
-
-    if (pendingAttempt) {
-      return pendingAttempt;
-    }
-
-    if (attempts.some((attempt) => attempt.status === "SUCCESS")) {
-      throw new PaymentServiceError(
+    if (attempts.some((a) => a.status === "SUCCESS")) {
+      throw new AppError(
         "A successful payment already exists for this order.",
         409,
         "PAYMENT_ALREADY_SUCCESSFUL",
       );
     }
 
-    return this.paymentRepo.create({
+    const created = await this.paymentRepo.create({
       orderId: order.id,
       userId: order.userId,
       amount: order.amount,
+      paymentMethod: null,
       status: "PENDING",
       razorpayPaymentId: null,
       razorpaySignature: null,
     });
+
+    if (!created) {
+      throw new AppError(
+        "Failed to create payment record.",
+        500,
+        "PAYMENT_CREATE_FAILED",
+      );
+    }
+
+    return created;
   }
 
   // ------------------------------------------------
-  // 6. Save Successful Payment
+  // Atomic Payment + Order Persistence Helpers
   // ------------------------------------------------
 
   private async saveSuccessfulPayment(
-    orderId: string,
-    userId: string,
-    amount: string | number,
+    order: Order,
     razorpayPaymentId: string,
     razorpaySignature: string,
+    paymentMethod: PaymentMethod,
+    executor: DbExecutor,
   ): Promise<Payment> {
-    // Check duplicate Razorpay payment ID
-    const existingByPaymentId =
-      await this.paymentRepo.findByRazorpayPaymentId(razorpayPaymentId);
+    const existingByPaymentId = await this.paymentRepo.findByRazorpayPaymentId(
+      razorpayPaymentId,
+      executor,
+    );
 
     if (existingByPaymentId) {
       if (
-        existingByPaymentId.orderId !== orderId ||
-        existingByPaymentId.userId !== userId
+        existingByPaymentId.orderId !== order.id ||
+        existingByPaymentId.userId !== order.userId
       ) {
-        throw new PaymentServiceError(
+        throw new AppError(
           "Payment record does not match the order.",
           409,
           "PAYMENT_RECORD_MISMATCH",
@@ -314,15 +279,20 @@ export class PaymentService {
         return existingByPaymentId;
       }
 
-      const updated = await this.paymentRepo.update(existingByPaymentId.id, {
-        status: "SUCCESS",
-        amount: String(amount),
-        razorpayPaymentId,
-        razorpaySignature,
-      });
+      const updated = await this.paymentRepo.update(
+        existingByPaymentId.id,
+        {
+          status: "SUCCESS",
+          amount: order.amount,
+          paymentMethod,
+          razorpayPaymentId,
+          razorpaySignature,
+        },
+        executor,
+      );
 
       if (!updated) {
-        throw new PaymentServiceError(
+        throw new AppError(
           "Failed to update payment record.",
           500,
           "PAYMENT_UPDATE_FAILED",
@@ -332,24 +302,24 @@ export class PaymentService {
       return updated;
     }
 
-    // Get all attempts for this order
-    const attempts = await this.paymentRepo.findAllByOrderId(orderId);
-
-    // Find a pending attempt to update
-    const pendingAttempt = attempts.find(
-      (attempt) => attempt.status === "PENDING",
-    );
+    const attempts = await this.paymentRepo.findAllByOrderId(order.id, executor);
+    const pendingAttempt = attempts.find((a) => a.status === "PENDING");
 
     if (pendingAttempt) {
-      const updated = await this.paymentRepo.update(pendingAttempt.id, {
-        status: "SUCCESS",
-        amount: String(amount),
-        razorpayPaymentId,
-        razorpaySignature,
-      });
+      const updated = await this.paymentRepo.update(
+        pendingAttempt.id,
+        {
+          status: "SUCCESS",
+          amount: order.amount,
+          paymentMethod,
+          razorpayPaymentId,
+          razorpaySignature,
+        },
+        executor,
+      );
 
       if (!updated) {
-        throw new PaymentServiceError(
+        throw new AppError(
           "Failed to update payment record.",
           500,
           "PAYMENT_UPDATE_FAILED",
@@ -359,45 +329,45 @@ export class PaymentService {
       return updated;
     }
 
-    // No pending attempt: create a successful attempt.
-    // This also records a separately captured payment.
-    return this.paymentRepo.create({
-      orderId,
-      userId,
-      amount: String(amount),
-      status: "SUCCESS",
-      razorpayPaymentId,
-      razorpaySignature,
-    });
+    return this.paymentRepo.create(
+      {
+        orderId: order.id,
+        userId: order.userId,
+        amount: order.amount,
+        paymentMethod,
+        status: "SUCCESS",
+        razorpayPaymentId,
+        razorpaySignature,
+      },
+      executor,
+    );
   }
 
-  // ------------------------------------------------
-  // 7. Update Order Status
-  // ------------------------------------------------
-
-  private async ensureOrderPaid(order: Order): Promise<void> {
-    if (!order) {
-      throw new PaymentServiceError("Order not found.", 404, "ORDER_NOT_FOUND");
-    }
-
-    if (order.status === "PAID") {
-      return;
-    }
+  private async ensureOrderPaid(
+    order: Order,
+    executor: DbExecutor,
+  ): Promise<void> {
+    if (order.status === "PAID") return;
 
     if (order.status !== "PENDING") {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Order is not eligible for payment processing.",
         409,
         "ORDER_NOT_PAYABLE",
       );
     }
 
-    const updated = await this.orderRepo.update(order.id, {
-      status: "PAID",
-    });
+    const updated = await this.orderRepo.updateStatusIfPending(
+      order.id,
+      "PAID",
+      executor,
+    );
 
     if (!updated) {
-      throw new PaymentServiceError(
+      const latest = await this.orderRepo.findById(order.id, executor);
+      if (latest?.status === "PAID") return;
+
+      throw new AppError(
         "Payment succeeded, but order update failed.",
         500,
         "ORDER_UPDATE_FAILED",
@@ -405,25 +375,18 @@ export class PaymentService {
     }
   }
 
-  // ------------------------------------------------
-  // 8. Ensure Enrollment
-  // ------------------------------------------------
-
   private async ensureEnrollment(
     userId: string,
     batchId: string,
     orderId: string,
   ): Promise<void> {
     try {
-      // Avoid duplicate enrollment on payment retries
       const hasAccess = await this.enrollmentService.hasValidAccess(
         userId,
         batchId,
       );
 
-      if (hasAccess) {
-        return;
-      }
+      if (hasAccess) return;
 
       await this.enrollmentService.enrollStudent(userId, batchId, orderId);
     } catch (error) {
@@ -434,12 +397,10 @@ export class PaymentService {
         error,
       });
 
-      if (error instanceof PaymentServiceError) {
-        throw error;
-      }
+      if (error instanceof AppError) throw error;
 
-      throw new PaymentServiceError(
-        "Payment succeeded, but enrollment processing failed. Reconciliation is required.",
+      throw new AppError(
+        "Payment succeeded, but enrollment processing failed. Please contact support.",
         500,
         "ENROLLMENT_PROCESSING_FAILED",
       );
@@ -447,7 +408,7 @@ export class PaymentService {
   }
 
   // ------------------------------------------------
-  // 9. Verify and Process Payment
+  // Verify and Process Payment
   // ------------------------------------------------
 
   async verifyAndProcessPayment(
@@ -456,57 +417,54 @@ export class PaymentService {
     razorpaySignature: string,
     userId: string,
   ): Promise<VerifyPaymentResult> {
-    this.validateRequiredString(orderId, "Order ID");
-    this.validateRequiredString(razorpayPaymentId, "Razorpay Payment ID");
-    this.validateRequiredString(razorpaySignature, "Razorpay Signature");
-    this.validateRequiredString(userId, "User ID");
-
-    // 1. Fetch local order
     const order = await this.orderRepo.findById(orderId);
 
     if (!order) {
-      throw new PaymentServiceError("Order not found.", 404, "ORDER_NOT_FOUND");
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
-    // 2. Verify ownership
     if (order.userId !== userId) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "You are not authorized to access this order.",
         403,
         "ORDER_ACCESS_DENIED",
       );
     }
 
-    // 3. Verify Razorpay order ID
     if (!order.razorpayOrderId) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Razorpay order ID is missing.",
         409,
         "RAZORPAY_ORDER_MISSING",
       );
     }
 
-    // 4. Verify payment directly with Razorpay
-    await this.fetchVerifiedPayment(
+    // 1. Verify directly with Razorpay (outside DB transaction)
+    const rzpPayment = await this.fetchVerifiedPayment(
       order.razorpayOrderId,
       razorpayPaymentId,
       razorpaySignature,
       this.toPaise(order.amount),
     );
 
-    // 5. Save successful payment
-    const payment = await this.saveSuccessfulPayment(
-      order.id,
-      order.userId,
-      order.amount,
-      razorpayPaymentId,
-      razorpaySignature,
-    );
+    const paymentMethod = this.mapPaymentMethod(rzpPayment.method);
 
-    // 6. Update order
-    await this.ensureOrderPaid(order);
+    // 2. Atomically record payment + mark order PAID
+    const payment = await db.transaction(async (tx) => {
+      const savedPayment = await this.saveSuccessfulPayment(
+        order,
+        razorpayPaymentId,
+        razorpaySignature,
+        paymentMethod,
+        tx,
+      );
 
-    // 7. Ensure enrollment
+      await this.ensureOrderPaid(order, tx);
+
+      return savedPayment;
+    });
+
+    // 3. Synchronize enrollment
     await this.ensureEnrollment(order.userId, order.batchId, order.id);
 
     return {
@@ -517,7 +475,7 @@ export class PaymentService {
   }
 
   // ------------------------------------------------
-  // 10. Handle Failed Payment
+  // Handle Failed Payment
   // ------------------------------------------------
 
   async handleFailedPayment(
@@ -525,17 +483,17 @@ export class PaymentService {
     userId: string,
     errorReason?: string,
   ): Promise<FailedPaymentResult> {
-    this.validateRequiredString(orderId, "Order ID");
-    this.validateRequiredString(userId, "User ID");
-
-    const order = await this.orderRepo.findById(orderId);
+    const [order, attempts] = await Promise.all([
+      this.orderRepo.findById(orderId),
+      this.paymentRepo.findAllByOrderId(orderId),
+    ]);
 
     if (!order) {
-      throw new PaymentServiceError("Order not found.", 404, "ORDER_NOT_FOUND");
+      throw new AppError("Order not found.", 404, "ORDER_NOT_FOUND");
     }
 
     if (order.userId !== userId) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "You are not authorized to access this order.",
         403,
         "ORDER_ACCESS_DENIED",
@@ -543,7 +501,7 @@ export class PaymentService {
     }
 
     if (order.status === "PAID") {
-      throw new PaymentServiceError(
+      throw new AppError(
         "A paid order cannot be marked as failed.",
         409,
         "ORDER_ALREADY_PAID",
@@ -551,22 +509,26 @@ export class PaymentService {
     }
 
     if (order.status !== "PENDING") {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Order is not eligible for payment retries.",
         409,
         "ORDER_NOT_PAYABLE",
       );
     }
 
-    const attempts = await this.paymentRepo.findAllByOrderId(order.id);
-
-    if (attempts.some((attempt) => attempt.status === "SUCCESS")) {
-      throw new PaymentServiceError(
+    if (attempts.some((a) => a.status === "SUCCESS")) {
+      throw new AppError(
         "A successful payment already exists.",
         409,
         "PAYMENT_ALREADY_SUCCESSFUL",
       );
     }
+
+    console.warn("[PaymentService] Payment failed:", {
+      orderId,
+      userId,
+      reason: errorReason,
+    });
 
     const latestAttempt = attempts[0];
 
@@ -576,18 +538,12 @@ export class PaymentService {
       });
 
       if (!updated) {
-        throw new PaymentServiceError(
+        throw new AppError(
           "Failed to record payment failure.",
           500,
           "PAYMENT_UPDATE_FAILED",
         );
       }
-
-      console.warn("[PaymentService] Payment failed:", {
-        orderId,
-        userId,
-        reason: errorReason,
-      });
 
       return {
         success: true,
@@ -600,15 +556,10 @@ export class PaymentService {
       orderId: order.id,
       userId: order.userId,
       amount: order.amount,
+      paymentMethod: null,
       status: "FAILED",
       razorpayPaymentId: null,
       razorpaySignature: null,
-    });
-
-    console.warn("[PaymentService] Payment failed:", {
-      orderId,
-      userId,
-      reason: errorReason,
     });
 
     return {
@@ -619,19 +570,16 @@ export class PaymentService {
   }
 
   // ------------------------------------------------
-  // 11. Get Payment By Order ID
+  // Reads
   // ------------------------------------------------
 
   async getPaymentByOrderId(orderId: string): Promise<Payment> {
-    this.validateRequiredString(orderId, "Order ID");
-
     const attempts = await this.paymentRepo.findAllByOrderId(orderId);
-
     const payment =
       attempts.find((item) => item.status === "SUCCESS") ?? attempts[0];
 
     if (!payment) {
-      throw new PaymentServiceError(
+      throw new AppError(
         "Payment record not found for this order.",
         404,
         "PAYMENT_NOT_FOUND",
@@ -640,4 +588,10 @@ export class PaymentService {
 
     return payment;
   }
+
+  async getUserPayments(userId: string) {
+    return this.paymentRepo.findByUserId(userId);
+  }
 }
+
+export const paymentService = new PaymentService();

@@ -92,55 +92,6 @@ function formatPrice(price?: string | number | null): string {
   return currencyFormatter.format(amount);
 }
 
-function formatSubjects(subject?: string | string[] | null): string {
-  if (!subject) return "";
-
-  const normalize = (items: string[]) =>
-    items
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .join(", ");
-
-  if (Array.isArray(subject)) {
-    return normalize(subject);
-  }
-
-  const value = subject.trim();
-
-  if (!value) return "";
-
-  if (value.startsWith("[") && value.endsWith("]")) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-
-      if (
-        Array.isArray(parsed) &&
-        parsed.every((item) => typeof item === "string")
-      ) {
-        return normalize(parsed);
-      }
-    } catch {
-      // Continue with the original value.
-    }
-  }
-
-  if (value.startsWith("{") && value.endsWith("}")) {
-    return normalize(
-      value
-        .slice(1, -1)
-        .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
-        .map((item) =>
-          item
-            .trim()
-            .replace(/^"(.*)"$/, "$1")
-            .replace(/\\"/g, '"'),
-        ),
-    );
-  }
-
-  return value;
-}
-
 function getInitials(name?: string | null): string {
   if (!name?.trim()) return "T";
 
@@ -209,11 +160,11 @@ function InfoItem({
 
 function TeacherCard({
   teacher,
+  subject,
 }: {
-  teacher: Batch["teachers"][number]["teacher"];
+  teacher: Batch["subjects"][number]["teachers"][number];
+  subject: string;
 }) {
-  if (!teacher) return null;
-
   const name = teacher.user?.name || "Unknown Teacher";
 
   return (
@@ -230,7 +181,7 @@ function TeacherCard({
         </div>
 
         <Badge variant="secondary" className="max-w-full whitespace-normal">
-          {formatSubjects(teacher.subject) || "Subject not specified"}
+          {subject || "Subject not specified"}
         </Badge>
 
         <div className="space-y-1 text-xs text-muted-foreground">
@@ -380,7 +331,16 @@ function BatchSchedule({ batch }: { batch: Batch }) {
 // ---------------------------------------------
 
 function BatchTeachers({ batch }: { batch: Batch }) {
-  const teachers = batch.teachers ?? [];
+  const assignments = batch.subjects.flatMap((subject) =>
+    subject.teachers.map((teacher) => ({
+      subjectId: subject.subjectId,
+      subjectName: subject.name,
+      teacher,
+    })),
+  );
+  const teacherCount = new Set(
+    assignments.map(({ teacher }) => teacher.teacherId),
+  ).size;
 
   return (
     <section className="space-y-4">
@@ -390,23 +350,18 @@ function BatchTeachers({ batch }: { batch: Batch }) {
           description="Learn from experienced educators."
         />
 
-        <Badge variant="secondary">{teachers.length} Teachers</Badge>
+        <Badge variant="secondary">{teacherCount} Teachers</Badge>
       </div>
 
-      {teachers.length > 0 ? (
+      {assignments.length > 0 ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          {teachers.map((item) => {
-            const teacher = item.teacher;
-
-            if (!teacher) return null;
-
-            return (
-              <TeacherCard
-                key={item.teacherId || teacher.id}
-                teacher={teacher}
-              />
-            );
-          })}
+          {assignments.map(({ subjectId, subjectName, teacher }) => (
+            <TeacherCard
+              key={`${subjectId}:${teacher.teacherId}`}
+              teacher={teacher}
+              subject={subjectName}
+            />
+          ))}
         </div>
       ) : (
         <div className="rounded-xl border border-dashed p-8 text-center">
@@ -521,7 +476,7 @@ function BatchEnrollmentCard({
           <Button
             className="w-full"
             size="lg"
-            onClick={() => router.push("/my-learning")}
+            onClick={() => router.push(`/learn/batch/${batch.id}`)}
           >
             Go to Course
           </Button>

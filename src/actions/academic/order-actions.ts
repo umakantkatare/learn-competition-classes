@@ -1,208 +1,202 @@
 "use server";
 
-import { headers } from "next/headers";
 import { z } from "zod";
-
-import { auth } from "@/lib/auth";
+import { getCurrentUser, type AuthorizedUser } from "@/lib/authorize";
+import { ROLES } from "@/lib/permissions";
 import { OrderService } from "@/server/services/academic/order-service";
-import { createOrderSchema } from "@/validations/academic/order-validation";
+import { createOrderRequestSchema } from "@/validations/academic/order-validation";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const orderService = new OrderService();
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+const uuidSchema = z.string().trim().uuid("Invalid order ID.");
+const razorpayOrderIdSchema = z
+  .string()
+  .trim()
+  .min(1, "Razorpay order ID is required.");
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
-  }
-
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "An unexpected error occurred.";
+function isAdminOrManager(role: AuthorizedUser["role"]): boolean {
+  return role === ROLES.ADMIN || role === ROLES.MANAGER;
 }
 
-async function getSession() {
-  return auth.api.getSession({
-    headers: await headers(),
-  });
-}
-
-async function requireAdminOrManager(): Promise<boolean> {
-  const session = await getSession();
-
-  return ["ADMIN", "MANAGER"].includes(session?.user?.role ?? "");
-}
-
-// 1. Create an order for the authenticated user.
-// Client should provide batchId only, not userId, amount, or status.
+// 1. Create an Order for the Authenticated User
+// Client provides batchId only; price and PENDING status are derived server-side.
 export async function createOrderAction(
-  input: Pick<z.infer<typeof createOrderSchema>, "batchId">,
-): Promise<ActionResult> {
+  input: z.input<typeof createOrderRequestSchema>,
+): Promise<ActionResult<Awaited<ReturnType<OrderService["createOrder"]>>>> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user?.id) {
+    if (!user) {
       return {
         success: false,
+        code: "UNAUTHORIZED",
         error: "You must be logged in to purchase.",
+        message: "You must be logged in to purchase.",
+        status: 401,
       };
     }
 
-    const validatedData = z
-      .object({
-        batchId: z.string().trim().min(1, "Batch ID is required."),
-      })
-      .parse(input);
+    const { batchId } = createOrderRequestSchema.parse(input);
 
-    // Service must derive the price from the database
-    // and create a PENDING order for this authenticated user.
     const order = await orderService.createOrder({
-      userId: session.user.id,
-      batchId: validatedData.batchId,
-    } as Parameters<typeof orderService.createOrder>[0]);
+      userId: user.id,
+      batchId,
+    });
 
     return {
       success: true,
       data: order,
       message: "Order created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
-// 2. Do not expose a client action that changes payment status.
-// Payment status must be updated through a verified payment
-// verification endpoint or Razorpay webhook.
-
-// 3. Fetch one order only if the user owns it or has admin access.
-export async function getOrderByIdAction(id: string): Promise<ActionResult> {
+// 2. Fetch One Order (Owner or Admin / Manager only)
+export async function getOrderByIdAction(
+  id: string,
+): Promise<ActionResult<Awaited<ReturnType<OrderService["getOrderById"]>>>> {
   try {
-    if (!id?.trim()) {
+    const user = await getCurrentUser();
+
+    if (!user) {
       return {
         success: false,
-        error: "Order ID is required.",
-      };
-    }
-
-    const session = await getSession();
-
-    if (!session?.user?.id) {
-      return {
-        success: false,
+        code: "UNAUTHORIZED",
         error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
       };
     }
 
-    const order = await orderService.getOrderById(id);
+    const validatedId = uuidSchema.parse(id);
+    const order = await orderService.getOrderById(validatedId);
 
-    if (!order) {
+    const isOwner = order.userId === user.id;
+
+    if (!isOwner && !isAdminOrManager(user.role)) {
       return {
         success: false,
-        error: "Order not found.",
-      };
-    }
-
-    const isOwner = order.userId === session.user.id;
-    const isPrivileged = await requireAdminOrManager();
-
-    if (!isOwner && !isPrivileged) {
-      return {
-        success: false,
+        code: "FORBIDDEN",
         error: "You are not allowed to access this order.",
+        message: "You are not allowed to access this order.",
+        status: 403,
       };
     }
 
     return {
       success: true,
       data: order,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
-// 4. The user ID always comes from the authenticated session.
-export async function getUserOrdersAction(): Promise<ActionResult> {
+// 3. Fetch Orders (Own orders by default; Admin / Manager can pass a target userId)
+export async function getUserOrdersAction(
+  requestedUserId?: string,
+): Promise<ActionResult<Awaited<ReturnType<OrderService["getUserOrders"]>>>> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user?.id) {
+    if (!user) {
       return {
         success: false,
+        code: "UNAUTHORIZED",
         error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
       };
     }
 
-    const orders = await orderService.getUserOrders(session.user.id);
+    const targetUserId = requestedUserId?.trim() || user.id;
+
+    if (targetUserId !== user.id && !isAdminOrManager(user.role)) {
+      return {
+        success: false,
+        code: "FORBIDDEN",
+        error: "You are not allowed to view these orders.",
+        message: "You are not allowed to view these orders.",
+        status: 403,
+      };
+    }
+
+    const orders = await orderService.getUserOrders(targetUserId);
 
     return {
       success: true,
       data: orders,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }
 
-// 5. Razorpay order-ID lookup is for trusted server-side workflows.
-// Do not expose it as a public action for arbitrary IDs.
+// 4. Fetch Order by Razorpay Order ID (Owner or Admin / Manager only)
 export async function getOrderByRazorpayIdAction(
   razorpayOrderId: string,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<
+    NonNullable<Awaited<ReturnType<OrderService["getOrderByRazorpayId"]>>>
+  >
+> {
   try {
-    const session = await getSession();
+    const user = await getCurrentUser();
 
-    if (!session?.user?.id) {
+    if (!user) {
       return {
         success: false,
+        code: "UNAUTHORIZED",
         error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
       };
     }
 
-    const order = await orderService.getOrderByRazorpayId(razorpayOrderId);
+    const validatedRazorpayOrderId =
+      razorpayOrderIdSchema.parse(razorpayOrderId);
+
+    const order = await orderService.getOrderByRazorpayId(
+      validatedRazorpayOrderId,
+    );
 
     if (!order) {
       return {
         success: false,
+        code: "NOT_FOUND",
         error: "Order not found.",
+        message: "Order not found.",
+        status: 404,
       };
     }
 
-    const isOwner = order.userId === session.user.id;
-    const isPrivileged = await requireAdminOrManager();
+    const isOwner = order.userId === user.id;
 
-    if (!isOwner && !isPrivileged) {
+    if (!isOwner && !isAdminOrManager(user.role)) {
       return {
         success: false,
+        code: "FORBIDDEN",
         error: "You are not allowed to access this order.",
+        message: "You are not allowed to access this order.",
+        status: 403,
       };
     }
 
     return {
       success: true,
       data: order,
+      status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-    };
+    return handleActionError(error);
   }
 }

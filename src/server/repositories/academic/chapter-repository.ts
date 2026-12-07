@@ -1,42 +1,37 @@
 import { db } from "@/db";
 import { chapter } from "@/db/schema/academic-schema";
-import { and, asc, eq, max, sql } from "drizzle-orm";
+import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 
 export type Chapter = typeof chapter.$inferSelect;
 export type NewChapter = typeof chapter.$inferInsert;
+export type UpdateChapter = Partial<Omit<NewChapter, "id" | "createdAt">>;
 
-export type UpdateChapter = Partial<Omit<NewChapter, "id">>;
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
 
 export class ChapterRepository {
-  // Create chapter
-  async create(data: NewChapter): Promise<Chapter> {
-    const [result] = await db
-      .select({
-        maxSortOrder: max(chapter.sortOrder),
-      })
+  async getNextSortOrder(
+    subjectId: string,
+    executor: DbExecutor = db,
+  ): Promise<number> {
+    const [result] = await executor
+      .select({ maxSortOrder: max(chapter.sortOrder) })
       .from(chapter)
-      .where(eq(chapter.subjectId, data.subjectId));
+      .where(eq(chapter.subjectId, subjectId));
 
-    const nextSortOrder = (result.maxSortOrder ?? 0) + 1;
-
-    const [createdChapter] = await db
-      .insert(chapter)
-      .values({
-        ...data,
-        sortOrder: nextSortOrder,
-      })
-      .returning();
-
-    if (!createdChapter) {
-      throw new Error("Failed to create chapter");
-    }
-
-    return createdChapter;
+    return (result?.maxSortOrder ?? 0) + 1;
   }
 
-  // Find chapter by ID
-  async findById(id: string): Promise<Chapter | undefined> {
-    const [result] = await db
+  async create(data: NewChapter, executor: DbExecutor = db): Promise<Chapter> {
+    const [created] = await executor.insert(chapter).values(data).returning();
+    return created;
+  }
+
+  async findById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Chapter | undefined> {
+    const [result] = await executor
       .select()
       .from(chapter)
       .where(eq(chapter.id, id))
@@ -45,22 +40,23 @@ export class ChapterRepository {
     return result;
   }
 
-  // Get chapters for a subject
-  async findBySubjectId(subjectId: string): Promise<Chapter[]> {
-    return db
+  async findBySubjectId(
+    subjectId: string,
+    executor: DbExecutor = db,
+  ): Promise<Chapter[]> {
+    return executor
       .select()
       .from(chapter)
       .where(eq(chapter.subjectId, subjectId))
-      .orderBy(asc(chapter.id));
+      .orderBy(asc(chapter.sortOrder));
   }
 
-  // Update chapter
-  async update(id: string, data: UpdateChapter): Promise<Chapter | undefined> {
-    if (Object.keys(data).length === 0) {
-      throw new Error("At least one field is required to update a chapter");
-    }
-
-    const [result] = await db
+  async update(
+    id: string,
+    data: UpdateChapter,
+    executor: DbExecutor = db,
+  ): Promise<Chapter | undefined> {
+    const [result] = await executor
       .update(chapter)
       .set(data)
       .where(eq(chapter.id, id))
@@ -69,42 +65,35 @@ export class ChapterRepository {
     return result;
   }
 
-  // Delete chapter
-  async delete(id: string): Promise<Chapter | undefined> {
-    // Find chapter before deleting
-    const [existingChapter] = await db
-      .select()
-      .from(chapter)
-      .where(eq(chapter.id, id))
-      .limit(1);
-
-    if (!existingChapter) {
-      return undefined;
-    }
-
-    // Delete the chapter
-    const [deletedChapter] = await db
+  async delete(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<Chapter | undefined> {
+    const [deleted] = await executor
       .delete(chapter)
       .where(eq(chapter.id, id))
       .returning();
 
-    if (!deletedChapter) {
-      throw new Error("Failed to delete chapter");
-    }
+    return deleted;
+  }
 
-    // Decrement sortOrder for subsequent chapters
-    await db
+  async decrementSortOrderAfter(
+    subjectId: string,
+    deletedSortOrder: number,
+    executor: DbExecutor = db,
+  ): Promise<void> {
+    await executor
       .update(chapter)
       .set({
         sortOrder: sql`${chapter.sortOrder} - 1`,
       })
       .where(
         and(
-          eq(chapter.subjectId, existingChapter.subjectId),
-          sql`${chapter.sortOrder} > ${existingChapter.sortOrder}`,
+          eq(chapter.subjectId, subjectId),
+          gt(chapter.sortOrder, deletedSortOrder),
         ),
       );
-
-    return deletedChapter;
   }
 }
+
+export const chapterRepository = new ChapterRepository();

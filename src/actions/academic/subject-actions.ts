@@ -1,149 +1,165 @@
 "use server";
 
-import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
-import { auth } from "@/lib/auth";
+import { requireAdminOrManager } from "@/lib/authorize";
 import { SubjectService } from "@/server/services/academic/subject-service";
 import {
   createSubjectSchema,
   updateSubjectSchema,
-} from "@/validations/academic/academic-validations";
+} from "@/validations/academic/subject-validation";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const subjectService = new SubjectService();
+const uuidSchema = z.string().trim().uuid("Invalid subject ID.");
 
-type ActionResult<T = unknown> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-};
+function revalidateSubjectPaths(id?: string) {
+  revalidatePath("/admin/subjects");
+  revalidatePath("/manager/subjects");
+  revalidatePath("/admin/chapters");
+  revalidatePath("/manager/chapters");
+  revalidatePath("/admin/lectures");
+  revalidatePath("/manager/lectures");
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
+  if (id) {
+    revalidatePath(`/admin/subjects/${id}`);
+    revalidatePath(`/manager/subjects/${id}`);
   }
-
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "An unexpected error occurred.";
 }
 
-async function requireAdminOrManager(): Promise<boolean> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+async function authorizeSubjectAction(): Promise<ActionResult<never> | null> {
+  const authorization = await requireAdminOrManager();
 
-  return ["ADMIN", "MANAGER"].includes(session?.user?.role ?? "");
+  if (!authorization.authorized) {
+    return {
+      success: false,
+      code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      error: authorization.error ?? "You are not authorized to perform this action.",
+      message: authorization.error ?? "You are not authorized to perform this action.",
+      status: authorization.status,
+    };
+  }
+
+  return null;
 }
 
-// 1. Create Subject
+// 1. Create Subject (Admin / Manager)
 export async function createSubjectAction(
-  formData: z.infer<typeof createSubjectSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof createSubjectSchema>,
+): Promise<ActionResult<Awaited<ReturnType<SubjectService["createSubject"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeSubjectAction();
+    if (authError) return authError;
 
-    const parsed = createSubjectSchema.safeParse(formData);
+    const validatedData = createSubjectSchema.parse(formData);
+    const subject = await subjectService.createSubject(validatedData);
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    const subject = await subjectService.createSubject(parsed.data);
-
-    revalidatePath("/admin/subjects");
-    revalidatePath("/admin/chapters");
-    revalidatePath("/admin/lectures");
+    revalidateSubjectPaths(subject.id);
 
     return {
       success: true,
       data: subject,
       message: "Subject created successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 2. Update Subject
+// 2. Update Subject (Admin / Manager)
 export async function updateSubjectAction(
   id: string,
-  formData: z.infer<typeof updateSubjectSchema>,
-): Promise<ActionResult> {
+  formData: z.input<typeof updateSubjectSchema>,
+): Promise<ActionResult<Awaited<ReturnType<SubjectService["updateSubject"]>>>> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeSubjectAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Subject ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateSubjectSchema.parse(formData);
+    const validatedName = z
+      .string()
+      .trim()
+      .min(1, "Subject name is required.")
+      .parse(validatedData.name);
 
-    const parsed = updateSubjectSchema.safeParse(formData);
+    const subject = await subjectService.updateSubject(
+      validatedId,
+      { ...validatedData, name: validatedName },
+    );
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-      };
-    }
-
-    const subject = await subjectService.updateSubject(id, parsed.data);
-
-    revalidatePath("/admin/subjects");
-    revalidatePath(`/admin/subjects/${id}`);
-    revalidatePath("/admin/chapters");
-    revalidatePath("/admin/lectures");
+    revalidateSubjectPaths(validatedId);
 
     return {
       success: true,
       data: subject,
       message: "Subject updated successfully.",
+      status: 200,
     };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 3. Get All Subjects — Admin/Manager
-export async function getAllSubjectsAction(): Promise<ActionResult> {
+// 3. Get All Subjects (Admin / Manager)
+export async function getAllSubjectsAction(): Promise<
+  ActionResult<Awaited<ReturnType<SubjectService["getAllSubjects"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeSubjectAction();
+    if (authError) return authError;
 
     const subjects = await subjectService.getAllSubjects();
 
-    return { success: true, data: subjects };
+    return { success: true, data: subjects, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
   }
 }
 
-// 4. Get Subject by ID — Admin/Manager
-export async function getSubjectByIdAction(id: string): Promise<ActionResult> {
+// 4. Get Subject by ID (Admin / Manager)
+export async function getSubjectByIdAction(
+  id: string,
+): Promise<
+  ActionResult<Awaited<ReturnType<SubjectService["getSubjectById"]>>>
+> {
   try {
-    if (!(await requireAdminOrManager())) {
-      return { success: false, error: "Unauthorized." };
-    }
+    const authError = await authorizeSubjectAction();
+    if (authError) return authError;
 
-    if (!id?.trim()) {
-      return { success: false, error: "Subject ID is required." };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const subject = await subjectService.getSubjectById(validatedId);
 
-    const subject = await subjectService.getSubjectById(id);
-
-    return { success: true, data: subject };
+    return { success: true, data: subject, status: 200 };
   } catch (error: unknown) {
-    return { success: false, error: getErrorMessage(error) };
+    return handleActionError(error);
+  }
+}
+
+// 5. Delete Subject (Admin / Manager)
+export async function deleteSubjectAction(
+  id: string,
+): Promise<ActionResult<Awaited<ReturnType<SubjectService["deleteSubject"]>>>> {
+  try {
+    const authError = await authorizeSubjectAction();
+    if (authError) return authError;
+
+    const validatedId = uuidSchema.parse(id);
+    const deletedSubject = await subjectService.deleteSubject(validatedId);
+
+    revalidateSubjectPaths(validatedId);
+
+    return {
+      success: true,
+      data: deletedSubject,
+      message: "Subject deleted successfully.",
+      status: 200,
+    };
+  } catch (error: unknown) {
+    return handleActionError(error);
   }
 }

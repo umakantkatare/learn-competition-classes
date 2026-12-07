@@ -106,7 +106,7 @@ function EmptyBatches() {
         </h3>
 
         <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-          You haven't joined any batches yet. Explore our batches and enroll to
+          You haven&apos;t joined any batches yet. Explore our batches and enroll to
           start learning.
         </p>
 
@@ -131,7 +131,7 @@ const EnrollmentCard = memo(function EnrollmentCard({
   const batchTitle = item.batch.title || "My Learning Batch";
   const thumbnail = getThumbnail(item.batch.thumbnail);
 
-  const learningUrl = `/my-batches/${item.enrollment.batchId}`;
+  const learningUrl = `/learn/batch/${item.enrollment.batchId}`;
 
   const enrolledDate = formatDate(item.enrollment.createdAt);
   const expiryDate = formatDate(item.enrollment.expiresAt);
@@ -143,6 +143,8 @@ const EnrollmentCard = memo(function EnrollmentCard({
 
         <Link
           href={learningUrl}
+          target="_blank"
+          rel="noopener noreferrer"
           className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:aspect-auto sm:h-[116px] sm:w-[193px]"
           aria-label={`Open ${batchTitle}`}
         >
@@ -200,7 +202,16 @@ const EnrollmentCard = memo(function EnrollmentCard({
         {/* Learning Action */}
 
         <div className="w-full shrink-0 sm:w-[180px]">
-          <Button className="h-10 w-full" render={ <Link href={learningUrl}/>}>
+          <Button
+            className="h-10 w-full"
+            render={
+              <Link
+                href={learningUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              />
+            }
+          >
            
               Go To Course
               <ArrowRight className="ml-2 size-4" />

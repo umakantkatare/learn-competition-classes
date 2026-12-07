@@ -1,8 +1,6 @@
 "use client";
 
-import type { z } from "zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-
 import {
   createExaminationAction,
   updateExaminationAction,
@@ -11,48 +9,33 @@ import {
   deactivateExaminationAction,
   getAllExaminationsAction,
 } from "@/actions/academic/examination-actions";
-import type { createExaminationSchema, updateExaminationSchema } from "@/validations/academic/examination-validations";
+import { ActionError, unwrapActionResult } from "@/helper/errors/action-error";
 
+// --------------------------------------------------
+// Inferred Types
+// --------------------------------------------------
 
-export interface ExaminationCategory {
-  id: string;
-  name: string;
-  slug: string;
-}
+export type CreateExaminationInput = Parameters<
+  typeof createExaminationAction
+>[0];
 
-export interface Examination {
-  id: string;
-  name: string;
-  slug: string;
-  categoryId: string;
-  categoryName: string;
-  categorySlug: string;
-  isActive: boolean;
-  createdAt?: string;
-}
+export type UpdateExaminationInput = Parameters<
+  typeof updateExaminationAction
+>[1];
 
-export type CreateExaminationInput = z.infer<typeof createExaminationSchema>;
-
-export type UpdateExaminationInput = z.infer<typeof updateExaminationSchema>;
-
-interface ActionResult<T> {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-}
-
-function unwrapActionResult<T>(result: ActionResult<unknown>): T {
-  if (!result.success) {
-    throw new Error(result.error || result.message || "Something went wrong.");
-  }
-
-  if (result.data === undefined) {
-    throw new Error(result.message || "No data returned from server.");
-  }
-
-  return result.data as T;
-}
+type AllExaminationsData = NonNullable<
+  Awaited<ReturnType<typeof getAllExaminationsAction>>["data"]
+>;
+export type Examination = AllExaminationsData[number];
+type CategoryExaminationsData = NonNullable<
+  Awaited<ReturnType<typeof getExaminationsByCategoryAction>>["data"]
+>;
+type ExaminationDetailData = NonNullable<
+  Awaited<ReturnType<typeof getExaminationBySlugAction>>["data"]
+>;
+type MutatedExaminationData = NonNullable<
+  Awaited<ReturnType<typeof createExaminationAction>>["data"]
+>;
 
 // --------------------------------------------------
 // Query Keys
@@ -60,103 +43,108 @@ function unwrapActionResult<T>(result: ActionResult<unknown>): T {
 
 export const examinationKeys = {
   all: ["examinations"] as const,
-
-  byCategory: (categoryId: string) =>
-    [...examinationKeys.all, "category", categoryId] as const,
-
+  lists: () => [...examinationKeys.all, "list"] as const,
+  list: (onlyActive: boolean) =>
+    [...examinationKeys.lists(), { onlyActive }] as const,
+  byCategory: (categoryId: string, onlyActive: boolean) =>
+    [...examinationKeys.all, "category", categoryId, { onlyActive }] as const,
   bySlug: (slug: string) => [...examinationKeys.all, "slug", slug] as const,
 };
 
 // --------------------------------------------------
-// 1. Get Examinations by Category
+// 1. Get All Examinations
 // --------------------------------------------------
 
-export function useGetExaminationsByCategory(categoryId: string) {
-  return useQuery({
-    queryKey: examinationKeys.byCategory(categoryId),
-
+export function useGetAllExaminations(onlyActive = false) {
+  return useQuery<AllExaminationsData, ActionError>({
+    queryKey: examinationKeys.list(onlyActive),
     queryFn: async () => {
-      const result = await getExaminationsByCategoryAction(categoryId);
-
-      return unwrapActionResult<Examination[]>(result);
+      const result = await getAllExaminationsAction(onlyActive);
+      return unwrapActionResult(result, "Failed to fetch examinations.");
     },
+    staleTime: 60_000,
+  });
+}
 
+// --------------------------------------------------
+// 2. Get Examinations by Category
+// --------------------------------------------------
+
+export function useGetExaminationsByCategory(
+  categoryId: string,
+  onlyActive = true,
+) {
+  return useQuery<CategoryExaminationsData, ActionError>({
+    queryKey: examinationKeys.byCategory(categoryId, onlyActive),
+    queryFn: async () => {
+      const result = await getExaminationsByCategoryAction(
+        categoryId,
+        onlyActive,
+      );
+      return unwrapActionResult(
+        result,
+        "Failed to fetch examinations for this category.",
+      );
+    },
     enabled: Boolean(categoryId),
-  });
-}
-
-export function useGetAllExaminations() {
-  return useQuery({
-    queryKey: examinationKeys.all,
-
-    queryFn: async () => {
-      const result = await getAllExaminationsAction();
-
-      return unwrapActionResult<Examination[]>(result);
-    },
+    staleTime: 60_000,
   });
 }
 
 // --------------------------------------------------
-// 2. Get Examination by Slug
+// 3. Get Examination by Slug
 // --------------------------------------------------
 
 export function useGetExaminationBySlug(slug: string) {
-  return useQuery({
+  return useQuery<ExaminationDetailData, ActionError>({
     queryKey: examinationKeys.bySlug(slug),
-
     queryFn: async () => {
       const result = await getExaminationBySlugAction(slug);
-
-      return unwrapActionResult<Examination>(result);
+      return unwrapActionResult(result, "Failed to fetch examination.");
     },
-
     enabled: Boolean(slug),
+    staleTime: 60_000,
   });
 }
 
 // --------------------------------------------------
-// 3. Create Examination
+// 4. Create Examination
 // --------------------------------------------------
 
 export function useCreateExamination() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async (payload: CreateExaminationInput) => {
-      const result = await createExaminationAction(payload);
-
-      return unwrapActionResult<Examination>(result);
+  return useMutation<MutatedExaminationData, ActionError, CreateExaminationInput>(
+    {
+      mutationFn: async (payload) => {
+        const result = await createExaminationAction(payload);
+        return unwrapActionResult(result, "Failed to create examination.");
+      },
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({
+          queryKey: examinationKeys.all,
+        });
+      },
     },
-
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: examinationKeys.all,
-      });
-    },
-  });
+  );
 }
 
 // --------------------------------------------------
-// 4. Update Examination
+// 5. Update Examination
 // --------------------------------------------------
 
 export function useUpdateExamination() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async ({
-      id,
-      payload,
-    }: {
-      id: string;
-      payload: UpdateExaminationInput;
-    }) => {
+  return useMutation<
+    MutatedExaminationData,
+    ActionError,
+    { id: string; payload: UpdateExaminationInput }
+  >({
+    mutationFn: async ({ id, payload }) => {
       const result = await updateExaminationAction(id, payload);
-
-      return unwrapActionResult<Examination>(result);
+      return unwrapActionResult(result, "Failed to update examination.");
     },
-
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: examinationKeys.all,
@@ -166,19 +154,17 @@ export function useUpdateExamination() {
 }
 
 // --------------------------------------------------
-// 5. Deactivate Examination
+// 6. Deactivate Examination
 // --------------------------------------------------
 
 export function useDeactivateExamination() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async (id: string) => {
+  return useMutation<MutatedExaminationData, ActionError, string>({
+    mutationFn: async (id) => {
       const result = await deactivateExaminationAction(id);
-
-      return unwrapActionResult<Examination>(result);
+      return unwrapActionResult(result, "Failed to deactivate examination.");
     },
-
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: examinationKeys.all,

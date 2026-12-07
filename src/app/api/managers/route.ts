@@ -1,99 +1,114 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
-
+import { APIError } from "better-auth/api";
 import { AuthorizationError, getSession, requireAdmin } from "@/lib/authorize";
-
 import { ManagerService } from "@/server/services/academic/manager-service";
-
 import { createManagerSchema } from "@/validations/academic/manager-validations";
-import { createManagerAuthUser } from "@/helper/createManagerAuthUser";
+import {
+  createManagerAuthUser,
+  deleteManagerAuthUser,
+} from "@/helper/createManagerAuthUser";
+import { handleApiError } from "@/helper/errors/handle-api-error";
 
 const managerService = new ManagerService();
 
-function handleError(error: unknown) {
+function handleManagerError(error: unknown) {
   if (error instanceof AuthorizationError) {
     return NextResponse.json(
       {
         success: false,
-        error: error.message,
         code: error.code,
+        message: error.message,
+        error: error.message,
       },
       {
         status: error.code === "UNAUTHORIZED" ? 401 : 403,
+        headers: { "Cache-Control": "no-store" },
       },
     );
   }
 
-  if (error instanceof Error) {
-    if (
-      error.message === "Manager profile not found for this user." ||
-      error.message === "Manager profile not found."
-    ) {
-      return NextResponse.json(
-        { success: false, error: error.message },
-        { status: 404 },
-      );
-    }
+  if (error instanceof APIError) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: error.body?.code ?? "AUTH_ERROR",
+        message: error.message,
+        error: error.message,
+      },
+      {
+        status: error.statusCode,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
   }
 
-  console.error("Managers API error:", error);
-
-  return NextResponse.json(
-    {
-      success: false,
-      error: "An unexpected error occurred.",
-    },
-    { status: 500 },
-  );
+  return handleApiError(error);
 }
 
-/**
- * GET /api/managers
- * GET /api/managers?userId=<userId>
- */
+// GET /api/managers | GET /api/managers?userId=<userId>
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
 
-    if (!session?.user) {
+    if (!session?.user?.id) {
       return NextResponse.json(
-        { success: false, error: "Authentication is required." },
-        { status: 401 },
+        {
+          success: false,
+          code: "UNAUTHORIZED",
+          message: "Authentication is required.",
+          error: "Authentication is required.",
+        },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const { searchParams } = new URL(req.url);
-    const userId = searchParams.get("userId");
-
-    const isAdmin = session.user.role === "admin";
-    const isManager = session.user.role === "manager";
+    const role = session.user.role?.toLowerCase();
+    const isAdmin = role === "admin";
+    const isManager = role === "manager";
 
     if (!isAdmin && !isManager) {
       return NextResponse.json(
-        { success: false, error: "Access denied." },
-        { status: 403 },
+        {
+          success: false,
+          code: "FORBIDDEN",
+          message: "Access denied.",
+          error: "Access denied.",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
       );
     }
 
+    const userId = req.nextUrl.searchParams.get("userId");
+
     if (userId !== null) {
-      if (!userId.trim()) {
+      const normalizedUserId = userId.trim();
+
+      if (!normalizedUserId) {
         return NextResponse.json(
-          { success: false, error: "userId cannot be empty." },
+          {
+            success: false,
+            code: "INVALID_USER_ID",
+            message: "userId cannot be empty.",
+            error: "userId cannot be empty.",
+          },
           { status: 400 },
         );
       }
 
-      if (!isAdmin && userId !== session.user.id) {
+      if (!isAdmin && normalizedUserId !== session.user.id) {
         return NextResponse.json(
           {
             success: false,
+            code: "FORBIDDEN",
+            message: "You cannot access another manager's profile.",
             error: "You cannot access another manager's profile.",
           },
           { status: 403 },
         );
       }
 
-      const profile = await managerService.getProfileByUserId(userId);
+      const profile = await managerService.getProfileByUserId(normalizedUserId);
 
       return NextResponse.json(
         {
@@ -101,7 +116,7 @@ export async function GET(req: NextRequest) {
           message: "Manager profile fetched successfully.",
           data: profile,
         },
-        { status: 200 },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
       );
     }
 
@@ -109,6 +124,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
+          code: "FORBIDDEN",
+          message: "Only administrators can fetch all managers.",
           error: "Only administrators can fetch all managers.",
         },
         { status: 403 },
@@ -120,64 +137,33 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        message: managers.length
-          ? "Managers fetched successfully."
-          : "No managers found.",
+        message: "Managers fetched successfully.",
         count: managers.length,
         data: managers,
       },
-      { status: 200 },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error: unknown) {
-    return handleError(error);
+    return handleManagerError(error);
   }
 }
 
-/**
- * POST /api/managers
- *
- * Creates a Better Auth user and manager profile.
- * Admin only. Email OTP verification is not required.
- */
+// POST /api/managers (Admin only)
 export async function POST(req: NextRequest) {
   try {
     await requireAdmin();
 
-    let body: unknown;
-
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json(
-        { success: false, error: "Invalid JSON request body." },
-        { status: 400 },
-      );
-    }
-
-    const parsed = createManagerSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: parsed.error.issues[0]?.message ?? "Invalid manager details.",
-        },
-        { status: 400 },
-      );
-    }
-
+    const body: unknown = await req.json();
+    const validatedData = createManagerSchema.parse(body);
     const requestHeaders = await headers();
 
-    const assertEmailAvailable = async (_email: string): Promise<void> => {
-      throw new Error("Email availability check is not connected.");
-    };
-
-    const result = await managerService.createManager(parsed.data, {
-      createAuthUser: async (input) =>
+    const result = await managerService.createManager(validatedData, {
+      createAuthUser: (input) =>
         createManagerAuthUser({
           ...input,
           headers: requestHeaders,
         }),
+      deleteAuthUser: deleteManagerAuthUser,
     });
 
     return NextResponse.json(
@@ -186,25 +172,9 @@ export async function POST(req: NextRequest) {
         message: "Manager created successfully.",
         data: result,
       },
-      { status: 201 },
+      { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error: unknown) {
-    if (
-      error instanceof Error &&
-      error.message === "Email availability check is not connected."
-    ) {
-      console.error("Manager provisioning configuration error:", error);
-
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Manager provisioning dependencies are not configured.",
-          code: "MANAGER_PROVISIONING_NOT_CONFIGURED",
-        },
-        { status: 501 },
-      );
-    }
-
-    return handleError(error);
+    return handleManagerError(error);
   }
 }

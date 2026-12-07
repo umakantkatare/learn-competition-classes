@@ -75,3 +75,7 @@ export async function createManagerAuthUser({
   };
 }
 
+export async function deleteManagerAuthUser(userId: string) {
+  await db.delete(user).where(eq(user.id, userId));
+}
+

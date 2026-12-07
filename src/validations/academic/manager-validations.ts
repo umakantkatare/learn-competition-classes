@@ -9,7 +9,7 @@ const emailSchema = z
 const phoneNumberSchema = z
   .string()
   .trim()
-  .regex(/^[0-9]{10}$/, "Please enter a valid 10-digit mobile number.");
+  .regex(/^(?:\+91[\-\s]?)?[6-9]\d{9}$/, "Please enter a valid mobile number.");
 
 const employeeCodeSchema = z
   .string()
@@ -17,6 +17,22 @@ const employeeCodeSchema = z
   .min(2, "Employee code must be at least 2 characters.")
   .max(50, "Employee code cannot exceed 50 characters.");
 
+const optionalUrlSchema = z.preprocess(
+  (val) => (val === "" ? null : val),
+  z
+    .string()
+    .trim()
+    .url("Please provide a valid profile image URL.")
+    .nullable()
+    .optional(),
+);
+
+const optionalFileIdSchema = z.preprocess(
+  (val) => (val === "" ? null : val),
+  z.string().trim().min(1, "Invalid avatar file ID.").nullable().optional(),
+);
+
+// Admin: Create Manager
 export const createManagerSchema = z
   .object({
     name: z
@@ -24,54 +40,37 @@ export const createManagerSchema = z
       .trim()
       .min(2, "Full name must be at least 2 characters.")
       .max(100, "Name cannot exceed 100 characters."),
-
     email: emailSchema,
-
     phoneNumber: phoneNumberSchema,
-
     employeeCode: employeeCodeSchema,
-
-    image: z
-      .string()
-      .trim()
-      .url("Please provide a valid profile image URL.")
-      .optional()
-      .nullable(),
-
-    avatarFileId: z
-      .string()
-      .trim()
-      .min(1, "Invalid avatar file ID.")
-      .optional()
-      .nullable(),
+    image: optionalUrlSchema,
+    avatarFileId: optionalFileIdSchema,
   })
   .strict();
 
 export const createManagerProfileSchema = createManagerSchema;
 
-export type CreateManagerInfer = z.infer<typeof createManagerSchema>;
-
-export type CreateManagerInput = z.input<typeof createManagerSchema>;
-
-export type CreateManagerOutput = z.output<typeof createManagerSchema>;
-
-export type CreateManagerProfileInput = z.input<
-  typeof createManagerProfileSchema
->;
-
-export type CreateManagerProfileOutput = z.output<
-  typeof createManagerProfileSchema
->;
-
+// Admin: Update Manager Profile
 export const updateManagerProfileSchema = z
   .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters.")
+      .max(100, "Name cannot exceed 100 characters.")
+      .optional(),
+    email: emailSchema.optional(),
+    phoneNumber: phoneNumberSchema.optional(),
     employeeCode: employeeCodeSchema.optional(),
+    image: optionalUrlSchema,
+    avatarFileId: optionalFileIdSchema,
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {
-    message: "At least one field is required to update a manager profile.",
+    message: "At least one field is required to update the manager.",
   });
 
+// Manager: Update Own Profile
 export const updateOwnManagerProfileSchema = z
   .object({
     name: z
@@ -80,53 +79,21 @@ export const updateOwnManagerProfileSchema = z
       .min(2, "Name must contain at least 2 characters.")
       .max(100, "Name cannot exceed 100 characters.")
       .optional(),
-
-    phoneNumber: z
-      .string()
-      .trim()
-      .regex(/^[0-9]{10}$/, "Please enter a valid 10-digit mobile number.")
-      .optional(),
-
-    image: z
-      .string()
-      .trim()
-      .url("Please provide a valid profile image URL.")
-      .nullable()
-      .optional(),
-
-    avatarFileId: z
-      .string()
-      .trim()
-      .min(1, "Invalid avatar file ID.")
-      .nullable()
-      .optional(),
+    phoneNumber: phoneNumberSchema.optional(),
+    image: optionalUrlSchema,
+    avatarFileId: optionalFileIdSchema,
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field is required to update your profile.",
   });
 
-export type UpdateOwnManagerProfileInput = z.infer<
-  typeof updateOwnManagerProfileSchema
->;
-
-export type UpdateManagerProfileInput = z.input<
-  typeof updateManagerProfileSchema
->;
-
-export type UpdateManagerProfileOutput = z.output<
-  typeof updateManagerProfileSchema
->;
-
+// Manager Email OTP
 export const sendManagerEmailOtpSchema = z
   .object({
     email: emailSchema,
   })
   .strict();
-
-export type SendManagerEmailOtpInput = z.infer<
-  typeof sendManagerEmailOtpSchema
->;
 
 export const verifyManagerEmailOtpSchema = z
   .object({
@@ -138,6 +105,35 @@ export const verifyManagerEmailOtpSchema = z
   })
   .strict();
 
-export type VerifyManagerEmailOtpInput = z.infer<
+export type CreateManagerInput = z.input<typeof createManagerSchema>;
+export type CreateManagerOutput = z.output<typeof createManagerSchema>;
+export type CreateManagerProfileInput = CreateManagerInput;
+export type CreateManagerProfileOutput = CreateManagerOutput;
+
+export type UpdateManagerProfileInput = z.input<
+  typeof updateManagerProfileSchema
+>;
+export type UpdateManagerProfileOutput = z.output<
+  typeof updateManagerProfileSchema
+>;
+
+export type UpdateOwnManagerProfileInput = z.input<
+  typeof updateOwnManagerProfileSchema
+>;
+export type UpdateOwnManagerProfileOutput = z.output<
+  typeof updateOwnManagerProfileSchema
+>;
+
+export type SendManagerEmailOtpInput = z.input<
+  typeof sendManagerEmailOtpSchema
+>;
+export type SendManagerEmailOtpOutput = z.output<
+  typeof sendManagerEmailOtpSchema
+>;
+
+export type VerifyManagerEmailOtpInput = z.input<
+  typeof verifyManagerEmailOtpSchema
+>;
+export type VerifyManagerEmailOtpOutput = z.output<
   typeof verifyManagerEmailOtpSchema
 >;

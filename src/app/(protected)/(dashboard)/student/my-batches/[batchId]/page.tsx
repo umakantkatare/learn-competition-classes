@@ -1,9 +1,10 @@
-import React from 'react'
+import { redirect } from "next/navigation";
 
-const page = () => {
-  return (
-    <div>page</div>
-  )
+export default async function EnrolledBatchPage({
+  params,
+}: {
+  params: Promise<{ batchId: string }>;
+}) {
+  const { batchId } = await params;
+  redirect(`/learn/batch/${batchId}`);
 }
-
-export default page

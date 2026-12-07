@@ -6,5 +6,4 @@ export type ExamCategory = {
   logoFileId: string | null;
   isActive: boolean;
   createdAt: Date | string;
-  updatedAt: Date | string;
 };

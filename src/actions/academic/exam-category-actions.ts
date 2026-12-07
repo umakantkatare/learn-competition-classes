@@ -2,24 +2,20 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-
 import { ExamCategoryService } from "@/server/services/academic/exam-category-service";
+import type { ExamCategory } from "@/server/repositories/academic/exam-category-repository";
 import { requireAdminOrManager } from "@/lib/authorize";
-
 import {
   createExamCategorySchema,
   updateExamCategorySchema,
 } from "@/validations/academic/exam-category-validation";
+import {
+  handleActionError,
+  type ActionResult,
+} from "@/helper/errors/handle-action-error";
 
 const examCategoryService = new ExamCategoryService();
-
-type ActionResult<T> = {
-  success: boolean;
-  data?: T;
-  message?: string;
-  error?: string;
-  status?: number;
-};
+const uuidSchema = z.string().trim().uuid("Invalid exam category ID.");
 
 export type ExamCategoryPayload = {
   name: string;
@@ -29,57 +25,35 @@ export type ExamCategoryPayload = {
   logoFileId: string | null;
 };
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return error.issues[0]?.message ?? "Invalid input.";
-  }
-
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "An unexpected error occurred.";
-}
-
-/**
- * Revalidate category pages used by both Admin and Manager.
- */
-function revalidateExamCategoryPaths() {
+function revalidateExamCategoryPaths(id?: string) {
+  revalidatePath("/");
   revalidatePath("/admin/exam-categories");
   revalidatePath("/manager/exam-categories");
+
+  if (id) {
+    revalidatePath(`/admin/exam-categories/${id}`);
+    revalidatePath(`/manager/exam-categories/${id}`);
+  }
 }
 
-/**
- * Create an exam category.
- * Accessible to Admin and Manager.
- */
 export async function createExamCategoryAction(
   payload: ExamCategoryPayload,
-): Promise<ActionResult<unknown>> {
+): Promise<ActionResult<ExamCategory>> {
   try {
     const authorization = await requireAdminOrManager();
 
     if (!authorization.authorized) {
       return {
         success: false,
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
         error: authorization.error ?? "Authorization failed.",
         message: authorization.message,
         status: authorization.status,
       };
     }
 
-    // Validate the JSON payload directly.
-    const parsed = createExamCategorySchema.safeParse(payload);
-
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-        status: 400,
-      };
-    }
-
-    const category = await examCategoryService.createCategory(parsed.data);
+    const validatedData = createExamCategorySchema.parse(payload);
+    const category = await examCategoryService.createCategory(validatedData);
 
     revalidateExamCategoryPaths();
 
@@ -90,60 +64,36 @@ export async function createExamCategoryAction(
       status: 201,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-      status: 500,
-    };
+    return handleActionError(error);
   }
 }
 
-/**
- * Update an exam category.
- * Accessible to Admin and Manager.
- */
 export async function updateExamCategoryAction(
   id: string,
-  payload: ExamCategoryPayload,
-): Promise<ActionResult<unknown>> {
+  payload: Partial<ExamCategoryPayload>,
+): Promise<ActionResult<ExamCategory>> {
   try {
     const authorization = await requireAdminOrManager();
 
     if (!authorization.authorized) {
       return {
         success: false,
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
         error: authorization.error ?? "Authorization failed.",
         message: authorization.message,
         status: authorization.status,
       };
     }
 
-    if (!id?.trim()) {
-      return {
-        success: false,
-        error: "Exam category ID is required.",
-        status: 400,
-      };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const validatedData = updateExamCategorySchema.parse(payload);
 
-    // Validate the JSON payload directly.
-    const parsed = updateExamCategorySchema.safeParse(payload);
+    const category = await examCategoryService.updateCategory(
+      validatedId,
+      validatedData,
+    );
 
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? "Invalid input.",
-        status: 400,
-      };
-    }
-
-    const category = await examCategoryService.updateCategory(id, parsed.data);
-
-    revalidateExamCategoryPaths();
-
-    // Revalidate detail pages if these routes exist.
-    revalidatePath(`/admin/exam-categories/${id}`);
-    revalidatePath(`/manager/exam-categories/${id}`);
+    revalidateExamCategoryPaths(validatedId);
 
     return {
       success: true,
@@ -152,31 +102,20 @@ export async function updateExamCategoryAction(
       status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-      status: 500,
-    };
+    return handleActionError(error);
   }
 }
 
-/**
- * Get exam categories.
- *
- * onlyActive = true:
- * Returns active categories.
- *
- * onlyActive = false:
- * Returns all categories and requires Admin or Manager authorization.
- */
 export async function getExamCategoriesAction(
   onlyActive = true,
-): Promise<ActionResult<unknown>> {
+): Promise<ActionResult<ExamCategory[]>> {
   try {
     if (typeof onlyActive !== "boolean") {
       return {
         success: false,
+        code: "INVALID_INPUT",
         error: "Invalid onlyActive value.",
+        message: "Invalid onlyActive value.",
         status: 400,
       };
     }
@@ -187,6 +126,7 @@ export async function getExamCategoriesAction(
       if (!authorization.authorized) {
         return {
           success: false,
+          code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
           error: authorization.error ?? "Authorization failed.",
           message: authorization.message,
           status: authorization.status,
@@ -204,47 +144,30 @@ export async function getExamCategoriesAction(
       status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-      status: 500,
-    };
+    return handleActionError(error);
   }
 }
 
-/**
- * Deactivate an exam category.
- * Accessible to Admin and Manager.
- */
 export async function deactivateExamCategoryAction(
   id: string,
-): Promise<ActionResult<unknown>> {
+): Promise<ActionResult<ExamCategory>> {
   try {
     const authorization = await requireAdminOrManager();
 
     if (!authorization.authorized) {
       return {
         success: false,
+        code: authorization.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
         error: authorization.error ?? "Authorization failed.",
         message: authorization.message,
         status: authorization.status,
       };
     }
 
-    if (!id?.trim()) {
-      return {
-        success: false,
-        error: "Exam category ID is required.",
-        status: 400,
-      };
-    }
+    const validatedId = uuidSchema.parse(id);
+    const result = await examCategoryService.deactivateCategory(validatedId);
 
-    const result = await examCategoryService.deactivateCategory(id);
-
-    revalidateExamCategoryPaths();
-
-    // Revalidate the homepage if it displays exam categories.
-    revalidatePath("/");
+    revalidateExamCategoryPaths(validatedId);
 
     return {
       success: true,
@@ -253,10 +176,6 @@ export async function deactivateExamCategoryAction(
       status: 200,
     };
   } catch (error: unknown) {
-    return {
-      success: false,
-      error: getErrorMessage(error),
-      status: 500,
-    };
+    return handleActionError(error);
   }
 }
