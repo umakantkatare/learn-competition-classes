@@ -277,6 +277,7 @@ export const lecture = pgTable(
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     durationMinutes: integer("duration_minutes"),
     isFreeDemo: boolean("is_free_demo").default(false).notNull(),
+    recordingUrl: text("recording_url"),
     classNotesPdfUrl: text("class_notes_pdf_url"),
     dppPdfUrl: text("dpp_pdf_url"),
     createdAt: timestamp("created_at", { withTimezone: true })

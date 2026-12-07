@@ -42,6 +42,7 @@ const baseLectureSchema = z.object({
   scheduledAt: optionalDateSchema,
   durationMinutes: optionalDurationSchema,
   isFreeDemo: z.boolean(),
+  recordingUrl: optionalUrlSchema("Invalid lecture recording URL"),
   classNotesPdfUrl: optionalUrlSchema("Invalid class notes PDF URL"),
   dppPdfUrl: optionalUrlSchema("Invalid DPP PDF URL"),
 });

@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { Loader2, Lock } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useQueryClient } from "@tanstack/react-query";
+import { enrollmentKeys } from "@/hooks/academic/use-enrollment";
 
 // ---------------------------------------------
 // Types
@@ -107,6 +109,7 @@ export function RazorpayCheckoutButton({
   onSuccess,
   onError,
 }: RazorpayCheckoutButtonProps) {
+  const queryClient = useQueryClient();
   const [scriptLoaded, setScriptLoaded] = useState(false);
 
   const [paymentStatus, setPaymentStatus] = useState<
@@ -161,6 +164,9 @@ export function RazorpayCheckoutButton({
         result.message || "Payment successful! Enrollment confirmed.",
       );
 
+      await queryClient.invalidateQueries({
+        queryKey: enrollmentKeys.all,
+      });
       onSuccess?.(result.data);
     } catch (error) {
       const message =

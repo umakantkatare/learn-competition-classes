@@ -5,6 +5,8 @@ import { ArrowLeft, GraduationCap } from "lucide-react";
 import { useGetBatchBySlug } from "@/hooks/academic/use-batches";
 import BatchDetails from "@/components/batches/batch-details";
 import { Button } from "@/components/ui/button";
+import { useEnrollInFreeBatch } from "@/hooks/academic/use-enrollment";
+import { toast } from "sonner";
 
 function LoadingState() {
   return (
@@ -67,6 +69,7 @@ export default function BatchDetailsPage() {
     isLoading,
     isError,
   } = useGetBatchBySlug(slug);
+  const freeEnrollment = useEnrollInFreeBatch();
 
   const handleBack = () => {
     router.push("/batches");
@@ -109,7 +112,20 @@ export default function BatchDetailsPage() {
         </Button>
       </div>
 
-      <BatchDetails batch={batch} />
+      <BatchDetails
+        batch={batch}
+        onEnroll={async () => {
+          try {
+            await freeEnrollment.mutateAsync(batch.id);
+          } catch (error) {
+            toast.error(
+              error instanceof Error
+                ? error.message
+                : "Failed to enroll in batch.",
+            );
+          }
+        }}
+      />
     </div>
   );
 }

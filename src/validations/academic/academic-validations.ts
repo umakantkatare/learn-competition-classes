@@ -182,6 +182,11 @@ const baseLectureSchema = z.object({
   scheduledAt: z.coerce.date().optional().nullable(),
   durationMinutes: z.coerce.number().int().positive().optional().nullable(),
   isFreeDemo: z.boolean(),
+  recordingUrl: z
+    .string()
+    .url("Invalid lecture recording URL")
+    .optional()
+    .nullable(),
   zoomMeetingId: z.string().trim().optional().nullable(),
   zoomPasscode: z.string().trim().optional().nullable(),
   bunnyLibraryId: z.string().trim().optional().nullable(),

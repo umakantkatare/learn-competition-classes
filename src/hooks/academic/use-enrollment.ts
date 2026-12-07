@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   checkValidAccessAction,
+  enrollInFreeBatchAction,
   getUserEnrollmentsAction,
   getMyBatchesAction,
   createEnrollmentAction,
@@ -82,6 +83,23 @@ export function useCheckValidAccess(batchId?: string) {
     enabled: Boolean(normalizedBatchId),
     staleTime: 1000 * 60 * 2,
     refetchOnWindowFocus: true,
+  });
+}
+
+export function useEnrollInFreeBatch() {
+  const queryClient = useQueryClient();
+
+  return useMutation<CreatedEnrollmentData, ActionError, string>({
+    mutationFn: async (batchId) => {
+      const result = await enrollInFreeBatchAction(batchId);
+      return unwrapActionResult(result, "Failed to enroll in batch.");
+    },
+    onSuccess: async () => {
+      toast.success("You have enrolled successfully.");
+      await queryClient.invalidateQueries({
+        queryKey: enrollmentKeys.all,
+      });
+    },
   });
 }
 

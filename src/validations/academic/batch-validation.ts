@@ -163,6 +163,13 @@ const batchFormBaseSchema = baseBatchFields
   })
   .strict();
 
+const batchUiFormBaseSchema = batchFormBaseSchema.extend({
+  thumbnail: z.preprocess(
+    (value) => (value === "" ? null : value),
+    z.string().trim().url("Must be a valid URL").nullable().optional(),
+  ),
+});
+
 function validateBatchPricing(data: {
   isFree?: boolean;
   originalPrice?: string;
@@ -275,7 +282,7 @@ export const updateBatchSchema = baseBatchFields
   });
 
 export function getBatchFormSchema(isEditing: boolean) {
-  return batchFormBaseSchema.superRefine((data, ctx) => {
+  return batchUiFormBaseSchema.superRefine((data, ctx) => {
     if (!isEditing && !isValidStartDate(data.startDate)) {
       ctx.addIssue({
         code: "custom",

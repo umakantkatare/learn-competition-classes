@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getCurrentUser } from "@/lib/authorize";
 import { ROLES } from "@/lib/permissions";
 import { EnrollmentService } from "@/server/services/academic/enrollment-service";
+import { BatchService } from "@/server/services/academic/batch-service";
 import { createEnrollmentSchema } from "@/validations/academic/academic-validations";
 import {
   handleActionError,
@@ -12,6 +13,7 @@ import {
 } from "@/helper/errors/handle-action-error";
 
 const enrollmentService = new EnrollmentService();
+const batchService = new BatchService();
 
 // ---------------------------------------------
 // Validation
@@ -167,6 +169,57 @@ export async function checkValidAccessAction(
       success: true,
       data: { hasAccess },
       status: 200,
+    };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}
+
+// ---------------------------------------------
+// Enroll in a Free Batch (Authenticated User)
+// ---------------------------------------------
+
+export async function enrollInFreeBatchAction(
+  batchId: string,
+): Promise<ActionResult<Awaited<ReturnType<EnrollmentService["enrollStudent"]>>>> {
+  try {
+    const user = await getCurrentUser();
+
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        error: "You must be logged in.",
+        message: "You must be logged in.",
+        status: 401,
+      };
+    }
+
+    const validatedBatchId = uuidSchema.parse(batchId);
+    const batch = await batchService.getPublishedBatchById(validatedBatchId);
+
+    if (!batch.isFree) {
+      return {
+        success: false,
+        code: "PAID_BATCH",
+        error: "This batch requires payment.",
+        message: "This batch requires payment.",
+        status: 400,
+      };
+    }
+
+    const enrollment = await enrollmentService.enrollStudent(
+      user.id,
+      validatedBatchId,
+    );
+
+    revalidateEnrollmentPaths();
+
+    return {
+      success: true,
+      data: enrollment,
+      message: "You have enrolled successfully.",
+      status: 201,
     };
   } catch (error: unknown) {
     return handleActionError(error);

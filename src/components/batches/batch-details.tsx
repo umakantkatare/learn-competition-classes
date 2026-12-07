@@ -160,10 +160,10 @@ function InfoItem({
 
 function TeacherCard({
   teacher,
-  subjects,
+  subject,
 }: {
   teacher: Batch["subjects"][number]["teachers"][number];
-  subjects: string[];
+  subject: string;
 }) {
   const name = teacher.user?.name || "Unknown Teacher";
 
@@ -181,7 +181,7 @@ function TeacherCard({
         </div>
 
         <Badge variant="secondary" className="max-w-full whitespace-normal">
-          {subjects.join(", ") || "Subject not specified"}
+          {subject || "Subject not specified"}
         </Badge>
 
         <div className="space-y-1 text-xs text-muted-foreground">
@@ -331,26 +331,16 @@ function BatchSchedule({ batch }: { batch: Batch }) {
 // ---------------------------------------------
 
 function BatchTeachers({ batch }: { batch: Batch }) {
-  const teachers = new Map<
-    string,
-    {
-      teacher: Batch["subjects"][number]["teachers"][number];
-      subjects: Set<string>;
-    }
-  >();
-
-  for (const subject of batch.subjects) {
-    for (const teacher of subject.teachers) {
-      const current = teachers.get(teacher.teacherId) ?? {
-        teacher,
-        subjects: new Set<string>(),
-      };
-      current.subjects.add(subject.name);
-      teachers.set(teacher.teacherId, current);
-    }
-  }
-
-  const assignedTeachers = [...teachers.entries()];
+  const assignments = batch.subjects.flatMap((subject) =>
+    subject.teachers.map((teacher) => ({
+      subjectId: subject.subjectId,
+      subjectName: subject.name,
+      teacher,
+    })),
+  );
+  const teacherCount = new Set(
+    assignments.map(({ teacher }) => teacher.teacherId),
+  ).size;
 
   return (
     <section className="space-y-4">
@@ -360,16 +350,16 @@ function BatchTeachers({ batch }: { batch: Batch }) {
           description="Learn from experienced educators."
         />
 
-        <Badge variant="secondary">{assignedTeachers.length} Teachers</Badge>
+        <Badge variant="secondary">{teacherCount} Teachers</Badge>
       </div>
 
-      {assignedTeachers.length > 0 ? (
+      {assignments.length > 0 ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          {assignedTeachers.map(([teacherId, item]) => (
+          {assignments.map(({ subjectId, subjectName, teacher }) => (
             <TeacherCard
-              key={teacherId}
-              teacher={item.teacher}
-              subjects={[...item.subjects]}
+              key={`${subjectId}:${teacher.teacherId}`}
+              teacher={teacher}
+              subject={subjectName}
             />
           ))}
         </div>
@@ -486,7 +476,7 @@ function BatchEnrollmentCard({
           <Button
             className="w-full"
             size="lg"
-            onClick={() => router.push("/my-learning")}
+            onClick={() => router.push(`/learn/batch/${batch.id}`)}
           >
             Go to Course
           </Button>
