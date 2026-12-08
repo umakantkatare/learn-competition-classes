@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { lectureStatusEnum, lectureTypeEnum } from "@/db/schema/academic-enums";
+import { lectureTypeEnum } from "@/db/schema/academic-enums";
 
 export const lectureTypeSchema = z.enum(lectureTypeEnum.enumValues);
-export const lectureStatusSchema = z.enum(lectureStatusEnum.enumValues);
 
 const idSchema = z.string().trim().uuid("Invalid ID");
 
@@ -17,17 +16,6 @@ const optionalDateSchema = z.preprocess(
   z.coerce.date().nullable().optional(),
 );
 
-const optionalDurationSchema = z.preprocess(
-  (value) => (value === "" ? null : value),
-  z.coerce
-    .number()
-    .int("Duration must be a whole number")
-    .positive("Duration must be greater than 0")
-    .max(600, "Duration cannot exceed 600 minutes")
-    .nullable()
-    .optional(),
-);
-
 const baseLectureSchema = z.object({
   title: z
     .string()
@@ -38,11 +26,7 @@ const baseLectureSchema = z.object({
   chapterId: idSchema,
   teacherId: idSchema,
   lectureType: lectureTypeSchema,
-  status: lectureStatusSchema,
-  scheduledAt: optionalDateSchema,
-  durationMinutes: optionalDurationSchema,
   isFreeDemo: z.boolean(),
-  recordingUrl: optionalUrlSchema("Invalid lecture recording URL"),
   classNotesPdfUrl: optionalUrlSchema("Invalid class notes PDF URL"),
   dppPdfUrl: optionalUrlSchema("Invalid DPP PDF URL"),
 });
@@ -50,14 +34,9 @@ const baseLectureSchema = z.object({
 export const createLectureSchema = baseLectureSchema
   .extend({
     lectureType: lectureTypeSchema.default("LIVE"),
-    status: lectureStatusSchema.default("UPCOMING"),
     isFreeDemo: z.boolean().default(false),
   })
-  .strict()
-  .refine((data) => !(data.lectureType === "LIVE" && !data.scheduledAt), {
-    message: "Scheduled date/time is required for LIVE lectures",
-    path: ["scheduledAt"],
-  });
+  .strict();
 
 export const updateLectureSchema = baseLectureSchema
   .partial()
@@ -70,21 +49,6 @@ export const updateLectureSchema = baseLectureSchema
       });
     }
 
-    if (data.lectureType === "LIVE" && !data.scheduledAt) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Scheduled date/time is required for LIVE lectures",
-        path: ["scheduledAt"],
-      });
-    }
-
-    if (data.scheduledAt === null && data.lectureType !== "VOD") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Cannot remove scheduledAt unless lectureType is VOD",
-        path: ["scheduledAt"],
-      });
-    }
   });
 
 export type CreateLectureInput = z.input<typeof createLectureSchema>;

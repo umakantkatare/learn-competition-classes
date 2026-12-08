@@ -22,8 +22,9 @@ const newSubjectsSchema = z
   .array(
     z
       .string()
+      .refine((value) => value === value.trim(), "Subject name cannot have leading or trailing whitespace.")
       .trim()
-      .min(2, "Subject must contain at least 2 characters.")
+      .min(1, "Subject name is required.")
       .max(50, "Subject cannot exceed 50 characters."),
   )
   .refine(
@@ -67,8 +68,7 @@ const baseTeacherObject = z.object({
   experienceYears: z.coerce
     .number()
     .int("Experience must be a whole number.")
-    .min(0, "Experience cannot be negative.")
-    .max(60, "Experience cannot exceed 60 years."),
+    .min(0, "Experience cannot be negative."),
 
   qualification: z
     .string()
