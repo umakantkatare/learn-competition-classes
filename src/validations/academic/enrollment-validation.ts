@@ -47,8 +47,21 @@ export const updateEnrollmentSchema = z
     expiresAt: optionalDateSchema,
   })
   .strict()
-  .refine((data) => data.status !== undefined || data.expiresAt !== undefined, {
-    message: "At least one field is required to update enrollment.",
+  .superRefine((data, ctx) => {
+    if (data.status === undefined && data.expiresAt === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "At least one field is required to update enrollment.",
+      });
+    }
+
+    if (data.expiresAt instanceof Date && data.expiresAt.getTime() <= Date.now()) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Expiry date must be later than the enrollment date.",
+        path: ["expiresAt"],
+      });
+    }
   });
 
 export type CreateEnrollmentInput = z.input<typeof createEnrollmentSchema>;

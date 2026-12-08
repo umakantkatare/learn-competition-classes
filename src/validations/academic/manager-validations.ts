@@ -13,8 +13,9 @@ const phoneNumberSchema = z
 
 const employeeCodeSchema = z
   .string()
+  .refine((value) => value === value.trim(), "Employee code cannot have leading or trailing whitespace.")
   .trim()
-  .min(2, "Employee code must be at least 2 characters.")
+  .min(1, "Employee code is required.")
   .max(50, "Employee code cannot exceed 50 characters.");
 
 const optionalUrlSchema = z.preprocess(

@@ -8,6 +8,7 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
+    "test:validations": "tsx --test tests/validations/*.test.ts",
     "lighthouse": "lhci autorun"
   },
   "dependencies": {

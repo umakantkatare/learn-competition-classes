@@ -17,7 +17,6 @@ import {
   batchMediumEnum,
   batchStatusEnum,
   lectureTypeEnum,
-  lectureStatusEnum,
   orderStatusEnum,
   paymentStatusEnum,
   enrollmentStatusEnum,
@@ -247,13 +246,24 @@ export const chapter = pgTable(
     id: text("id")
       .primaryKey()
       .$defaultFn(() => crypto.randomUUID()),
+
     subjectId: text("subject_id")
       .notNull()
       .references(() => subject.id, { onDelete: "cascade" }),
+
     title: text("title").notNull(),
+
     sortOrder: integer("sort_order").default(1).notNull(),
   },
-  (table) => [index("chapter_subjectId_idx").on(table.subjectId)],
+  (table) => [
+    index("chapter_subjectId_idx").on(table.subjectId),
+
+    // Required as the target of lecture's composite foreign key
+    uniqueIndex("chapter_id_subjectId_unique_idx").on(
+      table.id,
+      table.subjectId,
+    ),
+  ],
 );
 
 export const lecture = pgTable(
@@ -262,40 +272,60 @@ export const lecture = pgTable(
     id: text("id")
       .primaryKey()
       .$defaultFn(() => crypto.randomUUID()),
+
     title: text("title").notNull(),
-    subjectId: text("subject_id")
-      .notNull()
-      .references(() => subject.id, { onDelete: "cascade" }),
-    chapterId: text("chapter_id")
-      .notNull()
-      .references(() => chapter.id, { onDelete: "cascade" }),
+
+    subjectId: text("subject_id").notNull(),
+
+    chapterId: text("chapter_id").notNull(),
+
     teacherId: text("teacher_id")
       .notNull()
-      .references(() => teacherProfiles.id, { onDelete: "restrict" }),
+      .references(() => teacherProfiles.id, {
+        onDelete: "restrict",
+      }),
+
     lectureType: lectureTypeEnum("lecture_type").default("LIVE").notNull(),
-    status: lectureStatusEnum("status").default("UPCOMING").notNull(),
-    scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
-    durationMinutes: integer("duration_minutes"),
+
     isFreeDemo: boolean("is_free_demo").default(false).notNull(),
-    recordingUrl: text("recording_url"),
+
     classNotesPdfUrl: text("class_notes_pdf_url"),
+
     dppPdfUrl: text("dpp_pdf_url"),
-    createdAt: timestamp("created_at", { withTimezone: true })
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
+
+    updatedAt: timestamp("updated_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
   },
   (table) => [
     index("lecture_subjectId_idx").on(table.subjectId),
+
     index("lecture_chapterId_idx").on(table.chapterId),
+
     index("lecture_teacherId_idx").on(table.teacherId),
-    check(
-      "lecture_duration_positive_check",
-      sql`${table.durationMinutes} IS NULL OR ${table.durationMinutes} > 0`,
+
+    // ADD THIS — required by batchLectures composite FK
+    uniqueIndex("lecture_id_subject_teacher_unique_idx").on(
+      table.id,
+      table.subjectId,
+      table.teacherId,
     ),
+
+    // Keep your existing chapter-subject FK
+    foreignKey({
+      columns: [table.chapterId, table.subjectId],
+      foreignColumns: [chapter.id, chapter.subjectId],
+      name: "lecture_chapter_subject_fk",
+    }).onDelete("cascade"),
   ],
 );
 
@@ -321,27 +351,82 @@ export const batchSubjectTeachers = pgTable(
   {
     batchId: text("batch_id")
       .notNull()
-      .references(() => batch.id, { onDelete: "cascade" }),
+      .references(() => batch.id, {
+        onDelete: "cascade",
+      }),
+
     subjectId: text("subject_id")
       .notNull()
-      .references(() => subject.id, { onDelete: "cascade" }),
+      .references(() => subject.id, {
+        onDelete: "cascade",
+      }),
+
     teacherId: text("teacher_id")
       .notNull()
-      .references(() => teacherProfiles.id, { onDelete: "cascade" }),
+      .references(() => teacherProfiles.id, {
+        onDelete: "cascade",
+      }),
+
     isActive: boolean("is_active").default(true).notNull(),
-    assignedAt: timestamp("assigned_at", { withTimezone: true })
+
+    assignedAt: timestamp("assigned_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .notNull(),
-    unassignedAt: timestamp("unassigned_at", { withTimezone: true }),
+
+    unassignedAt: timestamp("unassigned_at", {
+      withTimezone: true,
+    }),
   },
   (t) => [
-    primaryKey({ columns: [t.batchId, t.subjectId, t.teacherId] }),
+    // One teacher assignment per batch + subject + teacher
+    primaryKey({
+      columns: [t.batchId, t.subjectId, t.teacherId],
+    }),
+
+    // Subject must belong to the batch
     foreignKey({
       columns: [t.batchId, t.subjectId],
       foreignColumns: [batchSubjects.batchId, batchSubjects.subjectId],
       name: "batch_subject_teachers_batch_subject_fk",
     }).onDelete("cascade"),
+
+    // Teacher must be mapped to this subject
+    foreignKey({
+      columns: [t.teacherId, t.subjectId],
+      foreignColumns: [teacherSubjects.teacherId, teacherSubjects.subjectId],
+      name: "batch_subject_teachers_teacher_subject_fk",
+    }).onDelete("cascade"),
+
+    // Assignment status and unassignment timestamp must agree
+    check(
+      "batch_subject_teachers_assignment_status_check",
+      sql`
+        (
+          ${t.isActive} = true
+          AND ${t.unassignedAt} IS NULL
+        )
+        OR
+        (
+          ${t.isActive} = false
+          AND ${t.unassignedAt} IS NOT NULL
+        )
+      `,
+    ),
+
+    // Unassignment timestamp cannot precede assignment timestamp
+    check(
+      "batch_subject_teachers_unassigned_after_assigned_check",
+      sql`
+        ${t.unassignedAt} IS NULL
+        OR ${t.unassignedAt} >= ${t.assignedAt}
+      `,
+    ),
+
+    // Indexes
     index("batch_subject_teachers_teacherId_idx").on(t.teacherId),
+
     index("batch_subject_teachers_subjectId_idx").on(t.subjectId),
   ],
 );
@@ -349,16 +434,49 @@ export const batchSubjectTeachers = pgTable(
 export const batchLectures = pgTable(
   "batch_lectures",
   {
-    batchId: text("batch_id")
-      .notNull()
-      .references(() => batch.id, { onDelete: "cascade" }),
-    lectureId: text("lecture_id")
-      .notNull()
-      .references(() => lecture.id, { onDelete: "cascade" }),
+    batchId: text("batch_id").notNull(),
+
+    subjectId: text("subject_id").notNull(),
+
+    teacherId: text("teacher_id").notNull(),
+
+    lectureId: text("lecture_id").notNull(),
   },
   (t) => [
-    primaryKey({ columns: [t.batchId, t.lectureId] }),
+    primaryKey({
+      columns: [t.batchId, t.lectureId],
+    }),
+
+    // Batch ke andar subject assigned hona chahiye
+    foreignKey({
+      columns: [t.batchId, t.subjectId],
+      foreignColumns: [batchSubjects.batchId, batchSubjects.subjectId],
+      name: "batch_lectures_batch_subject_fk",
+    }).onDelete("cascade"),
+
+    // Teacher batch ke us subject ko assigned hona chahiye
+    foreignKey({
+      columns: [t.batchId, t.subjectId, t.teacherId],
+      foreignColumns: [
+        batchSubjectTeachers.batchId,
+        batchSubjectTeachers.subjectId,
+        batchSubjectTeachers.teacherId,
+      ],
+      name: "batch_lectures_batch_subject_teacher_fk",
+    }).onDelete("cascade"),
+
+    // Lecture ka actual subject aur teacher match hona chahiye
+    foreignKey({
+      columns: [t.lectureId, t.subjectId, t.teacherId],
+      foreignColumns: [lecture.id, lecture.subjectId, lecture.teacherId],
+      name: "batch_lectures_lecture_subject_teacher_fk",
+    }).onDelete("cascade"),
+
     index("batch_lectures_lectureId_idx").on(t.lectureId),
+
+    index("batch_lectures_subjectId_idx").on(t.subjectId),
+
+    index("batch_lectures_teacherId_idx").on(t.teacherId),
   ],
 );
 
@@ -431,34 +549,70 @@ export const enrollment = pgTable(
     id: text("id")
       .primaryKey()
       .$defaultFn(() => crypto.randomUUID()),
+
     userId: text("user_id")
       .notNull()
-      .references(() => user.id, { onDelete: "restrict" }),
+      .references(() => user.id, {
+        onDelete: "restrict",
+      }),
+
     batchId: text("batch_id")
       .notNull()
-      .references(() => batch.id, { onDelete: "restrict" }),
+      .references(() => batch.id, {
+        onDelete: "restrict",
+      }),
+
     orderId: text("order_id").references(() => orders.id, {
       onDelete: "set null",
     }),
+
     status: enrollmentStatusEnum("status").default("ACTIVE").notNull(),
-    enrolledAt: timestamp("enrolled_at", { withTimezone: true })
+
+    enrolledAt: timestamp("enrolled_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true })
+
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
+
+    updatedAt: timestamp("updated_at", {
+      withTimezone: true,
+    })
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
   },
   (t) => [
+    // Student + batch lookup
     index("enrollment_user_batch_idx").on(t.userId, t.batchId),
+
+    // Only one active enrollment per student + batch
     uniqueIndex("enrollment_user_batch_active_unique_idx")
       .on(t.userId, t.batchId)
       .where(sql`${t.status} = 'ACTIVE'`),
+
+    // Batch lookup
     index("enrollment_batchId_idx").on(t.batchId),
+
+    // Order lookup
     index("enrollment_orderId_idx").on(t.orderId),
+
+    // Expiry cannot be before enrollment date
+    check(
+      "enrollment_expiry_after_enrolled_check",
+      sql`
+        ${t.expiresAt} IS NULL
+        OR ${t.expiresAt} > ${t.enrolledAt}
+      `,
+    ),
   ],
 );

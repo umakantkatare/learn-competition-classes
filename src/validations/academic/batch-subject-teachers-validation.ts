@@ -19,8 +19,18 @@ export const updateBatchSubjectTeacherStatusSchema = z
     subjectId: idSchema("subject"),
     teacherId: idSchema("teacher"),
     isActive: z.boolean(),
+    unassignedAt: z.coerce.date().nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.isActive && data.unassignedAt != null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "An active assignment must not have an unassigned timestamp",
+        path: ["unassignedAt"],
+      });
+    }
+  });
 
 // Purane teacher ko naye teacher se replace karne ke liye
 export const replaceBatchSubjectTeacherSchema = z

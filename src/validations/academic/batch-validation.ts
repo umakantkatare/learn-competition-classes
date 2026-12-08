@@ -23,7 +23,9 @@ export const decimalSchema = z
     (value) =>
       String(value).trim() !== "" &&
       Number.isFinite(Number(value)) &&
-      Number(value) >= 0,
+      Number(value) >= 0 &&
+      Number(value) <= 99_999_999.99 &&
+      /^\d+(?:\.\d{1,2})?$/.test(String(value).trim()),
     { message: "Must be a valid non-negative amount" },
   )
   .transform((value) => Number(value).toFixed(2));
@@ -273,11 +275,8 @@ export const updateBatchSchema = baseBatchFields
   .partial()
   .strict()
   .superRefine((data, ctx) => {
-    const hasScheduleField =
-      data.expiryDate !== undefined || data.validityMonths !== undefined;
-
     validateBatchFields(data, ctx, {
-      validateSchedule: hasScheduleField,
+      validateSchedule: false,
     });
   });
 

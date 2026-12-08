@@ -20,7 +20,11 @@ const decimalSchema = z
       const str = String(val).trim();
       const num = Number(str);
       return (
-        str !== "" && Number.isFinite(num) && num >= 0 && num <= 99_999_999.99
+        str !== "" &&
+        Number.isFinite(num) &&
+        num >= 0 &&
+        num <= 99_999_999.99 &&
+        /^\d+(?:\.\d{1,2})?$/.test(str)
       );
     },
     { message: "Must be a valid non-negative amount" },
