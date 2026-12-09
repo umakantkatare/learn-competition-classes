@@ -137,21 +137,23 @@ export async function removeLectureFromBatchAction(
   }
 }
 
-// 4. Get Lectures Assigned to a Batch (Admin / Manager)
-export async function getLecturesForBatchAction(
+// 4. Get academic options for scheduling a live class (Admin / Manager)
+export async function getLiveClassScheduleOptionsAction(
   batchId: string,
 ): Promise<
-  ActionResult<Awaited<ReturnType<BatchLectureService["getLecturesForBatch"]>>>
+  ActionResult<
+    Awaited<ReturnType<BatchLectureService["getLiveClassScheduleOptions"]>>
+  >
 > {
   try {
     const authError = await authorizeBatchLectureAction();
     if (authError) return authError;
 
     const validatedBatchId = uuidSchema.parse(batchId);
-    const lectures =
-      await batchLectureService.getLecturesForBatch(validatedBatchId);
+    const options =
+      await batchLectureService.getLiveClassScheduleOptions(validatedBatchId);
 
-    return { success: true, data: lectures, status: 200 };
+    return { success: true, data: options, status: 200 };
   } catch (error: unknown) {
     return handleActionError(error);
   }

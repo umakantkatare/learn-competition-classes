@@ -6,10 +6,8 @@ import Link from "next/link";
 import {
   ArrowLeft,
   BookOpen,
-  Check,
   ChevronDown,
   ChevronRight,
-  Clock3,
   GraduationCap,
   Play,
   Video,
@@ -18,9 +16,10 @@ import {
 type Lecture = {
   id: string;
   title: string;
-  recordingUrl: string | null;
-  durationMinutes: number | null;
-  status: string;
+  lectureType: "LIVE" | "VOD";
+  isFreeDemo: boolean;
+  classNotesPdfUrl: string | null;
+  dppPdfUrl: string | null;
 };
 
 type Chapter = {
@@ -47,25 +46,8 @@ type SelectedLesson =
   | { type: "lecture"; lecture: Lecture }
   | null;
 
-function formatDuration(minutes: number | null) {
-  if (!minutes || minutes <= 0) return null;
-
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-
-  if (!hours) return `${remainingMinutes} min`;
-
-  return remainingMinutes
-    ? `${hours}h ${remainingMinutes}m`
-    : `${hours}h`;
-}
-
-function isCompleted(lecture: Lecture) {
-  return lecture.status === "COMPLETED";
-}
-
-function formatStatus(status: string) {
-  return status
+function formatLectureType(lectureType: "LIVE" | "VOD") {
+  return lectureType
     .toLowerCase()
     .replaceAll("_", " ")
     .replace(/\b\w/g, (char) => char.toUpperCase());
@@ -81,10 +63,7 @@ export default function LearningPlayer({
       course.subjects
         .flatMap((subject) => subject.chapters)
         .flatMap((chapter) => chapter.lectures)
-        .find((lecture) => Boolean(lecture.recordingUrl)) ??
-      course.subjects
-        .flatMap((subject) => subject.chapters)
-        .flatMap((chapter) => chapter.lectures)[0],
+        [0],
     [course.subjects],
   );
 
@@ -136,7 +115,7 @@ export default function LearningPlayer({
   const videoUrl =
     selectedLesson?.type === "preview"
       ? course.previewVideo
-      : selectedLecture?.recordingUrl ?? null;
+      : null;
 
   const playerTitle =
     selectedLesson?.type === "preview"
@@ -151,10 +130,7 @@ export default function LearningPlayer({
       (chapter) => chapter.lectures,
     );
 
-    const nextLecture =
-      lectures.find((lecture) =>
-        Boolean(lecture.recordingUrl),
-      ) ?? lectures[0];
+    const nextLecture = lectures[0];
 
     const nextChapter = subject.chapters.find(
       (chapter) =>
@@ -299,12 +275,6 @@ export default function LearningPlayer({
                   const isExpanded =
                     expandedChapterId === chapter.id;
 
-                  const recordedCount =
-                    chapter.lectures.filter(
-                      (lecture) =>
-                        Boolean(lecture.recordingUrl),
-                    ).length;
-
                   return (
                     <section key={chapter.id}>
                       {/* Chapter */}
@@ -332,12 +302,6 @@ export default function LearningPlayer({
 
                           <span className="mt-0.5 block text-xs text-muted-foreground">
                             {chapter.lectures.length} lectures
-                            {recordedCount <
-                              chapter.lectures.length &&
-                              ` · ${
-                                chapter.lectures.length -
-                                recordedCount
-                              } coming soon`}
                           </span>
                         </span>
 
@@ -358,9 +322,6 @@ export default function LearningPlayer({
                                   selectedLecture?.id ===
                                   lecture.id;
 
-                                const completed =
-                                  isCompleted(lecture);
-
                                 return (
                                   <button
                                     key={lecture.id}
@@ -379,13 +340,7 @@ export default function LearningPlayer({
                                     )}
 
                                     <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-background">
-                                      {completed ? (
-                                        <Check className="size-3.5 text-primary" />
-                                      ) : lecture.recordingUrl ? (
-                                        <Play className="size-3.5" />
-                                      ) : (
-                                        <Video className="size-3.5 text-muted-foreground" />
-                                      )}
+                                      <Video className="size-3.5 text-muted-foreground" />
                                     </span>
 
                                     <span className="min-w-0 flex-1">
@@ -394,14 +349,9 @@ export default function LearningPlayer({
                                       </span>
 
                                       <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                                        <Clock3 className="size-3" />
-
-                                        {formatDuration(
-                                          lecture.durationMinutes,
-                                        ) ??
-                                          (lecture.recordingUrl
-                                            ? "Recording"
-                                            : "Coming soon")}
+                                        {formatLectureType(
+                                          lecture.lectureType,
+                                        )}
                                       </span>
                                     </span>
                                   </button>
@@ -497,18 +447,10 @@ export default function LearningPlayer({
                   <h3 className="text-sm font-semibold">
                     {selectedLecture.title}
                   </h3>
-
-                  {selectedLecture.durationMinutes && (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {formatDuration(
-                        selectedLecture.durationMinutes,
-                      )}
-                    </p>
-                  )}
                 </div>
 
                 <span className="rounded-full border bg-background px-3 py-1.5 text-xs text-muted-foreground">
-                  {formatStatus(selectedLecture.status)}
+                  {formatLectureType(selectedLecture.lectureType)}
                 </span>
               </div>
             )}

@@ -52,15 +52,6 @@ export class LectureService {
       );
     }
 
-    if (pgError?.code === "23514") {
-      throw new AppError(
-        "Duration must be greater than 0.",
-        400,
-        "INVALID_DURATION",
-        "durationMinutes",
-      );
-    }
-
     throw error;
   }
 
@@ -91,9 +82,7 @@ export class LectureService {
 
   private validateLectureData(data: {
     title: string;
-    durationMinutes: number | null;
     lectureType: string;
-    scheduledAt: Date | null;
   }) {
     if (!data.title.trim()) {
       throw new AppError(
@@ -103,36 +92,6 @@ export class LectureService {
         "title",
       );
     }
-
-    if (
-      data.durationMinutes !== null &&
-      (!Number.isInteger(data.durationMinutes) || data.durationMinutes <= 0)
-    ) {
-      throw new AppError(
-        "Lecture duration must be a positive whole number.",
-        400,
-        "INVALID_DURATION",
-        "durationMinutes",
-      );
-    }
-
-    if (data.lectureType === "LIVE" && !data.scheduledAt) {
-      throw new AppError(
-        "Scheduled date/time is required for LIVE lectures.",
-        400,
-        "SCHEDULE_REQUIRED",
-        "scheduledAt",
-      );
-    }
-
-    if (data.scheduledAt === null && data.lectureType !== "VOD") {
-      throw new AppError(
-        "Only VOD lectures can have no scheduled date/time.",
-        400,
-        "INVALID_SCHEDULE",
-        "scheduledAt",
-      );
-    }
   }
 
   async createLecture(data: NewLecture) {
@@ -140,9 +99,7 @@ export class LectureService {
 
     this.validateLectureData({
       title: data.title,
-      durationMinutes: data.durationMinutes ?? null,
       lectureType,
-      scheduledAt: data.scheduledAt ?? null,
     });
 
     await this.ensureChapterBelongsToSubject(data.chapterId, data.subjectId);
@@ -223,15 +180,7 @@ export class LectureService {
       subjectId: data.subjectId ?? existing.subjectId,
       chapterId: data.chapterId ?? existing.chapterId,
       title: data.title ?? existing.title,
-      durationMinutes:
-        data.durationMinutes !== undefined
-          ? data.durationMinutes
-          : existing.durationMinutes,
       lectureType: data.lectureType ?? existing.lectureType,
-      scheduledAt:
-        data.scheduledAt !== undefined
-          ? data.scheduledAt
-          : existing.scheduledAt,
     };
 
     this.validateLectureData(merged);

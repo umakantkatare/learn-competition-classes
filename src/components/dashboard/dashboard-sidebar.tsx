@@ -41,7 +41,7 @@ const navigation: Record<UserRole, NavItem[]> = {
     { label: "Exam-Category", href: "/admin/exam-categories", icon: Tags },
     { label: "Exams", href: "/admin/exams", icon: GraduationCap },
     { label: "Batches", href: "/admin/batches", icon: BookOpen },
-    // { label: "Live Classes", href: "/admin/live-classes", icon: Video },
+    { label: "Live Classes", href: "/live-class", icon: Video },
     { label: "Enrollments", href: "/admin/enrollments", icon: ClipboardList },
 
     // { label: "Reports", href: "/admin/reports", icon: BarChart3 },
@@ -54,21 +54,21 @@ const navigation: Record<UserRole, NavItem[]> = {
     { label: "Exam-Category", href: "/manager/exam-categories", icon: Tags },
     { label: "Exams", href: "/manager/exams", icon: GraduationCap },
     { label: "Batches", href: "/manager/batches", icon: BookOpen },
-    // { label: "Live Classes", href: "/manager/live-classes", icon: Video },
+    { label: "Live Classes", href: "/live-class", icon: Video },
     { label: "Enrollments", href: "/manager/enrollments", icon: ClipboardList },
   ],
 
   teacher: [
     { label: "My Profile", href: "/teacher", icon: UserRound },
     { label: "My Batches", href: "/teacher/batches", icon: BookOpen },
-    { label: "Live Classes", href: "/teacher/live-classes", icon: Video },
+    { label: "Live Classes", href: "/live-class", icon: Video },
     { label: "Students", href: "/teacher/students", icon: Users },
   ],
 
   student: [
     { label: "My Profile", href: "/student", icon: UserRound },
     { label: "My Courses", href: "/student/my-batches", icon: BookOpen },
-    { label: "Live Classes", href: "/student/live-classes", icon: Video },
+    { label: "Live Classes", href: "/live-class", icon: Video },
     // { label: "My Tests", href: "/student/tests", icon: ClipboardList },
     // { label: "My Results", href: "/student/results", icon: BarChart3 },
   ],

@@ -133,9 +133,10 @@ export default async function LearnBatchPage({
             lectures: chapterLectures.map((lecture) => ({
               id: lecture.id,
               title: lecture.title,
-              recordingUrl: lecture.recordingUrl,
-              durationMinutes: lecture.durationMinutes,
-              status: lecture.status,
+              lectureType: lecture.lectureType,
+              isFreeDemo: lecture.isFreeDemo,
+              classNotesPdfUrl: lecture.classNotesPdfUrl,
+              dppPdfUrl: lecture.dppPdfUrl,
             })),
           };
         }),

@@ -2,7 +2,11 @@ import { db } from "@/db";
 import {
   batch,
   batchLectures,
+  batchSubjects,
+  batchSubjectTeachers,
+  chapter,
   lecture,
+  subject,
   teacherProfiles,
 } from "@/db/schema/academic-schema";
 import { user } from "@/db/schema/auth-schema";
@@ -59,7 +63,69 @@ export class BatchLectureRepository {
       .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .innerJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(batchLectures.batchId, batchId))
-      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
+      .orderBy(asc(lecture.createdAt));
+  }
+
+  async findScheduleOptionsByBatchId(
+    batchId: string,
+    executor: DbExecutor = db,
+  ) {
+    return executor
+      .select({
+        subjectId: subject.id,
+        subjectName: subject.name,
+        subjectSortOrder: batchSubjects.sortOrder,
+        chapterId: chapter.id,
+        chapterTitle: chapter.title,
+        chapterSortOrder: chapter.sortOrder,
+        lectureId: lecture.id,
+        lectureTitle: lecture.title,
+        lectureType: lecture.lectureType,
+        assignedLectureId: batchLectures.lectureId,
+        teacherName: user.name,
+        teacherAssignmentActive: batchSubjectTeachers.isActive,
+      })
+      .from(batchSubjects)
+      .innerJoin(subject, eq(batchSubjects.subjectId, subject.id))
+      .leftJoin(chapter, eq(subject.id, chapter.subjectId))
+      .leftJoin(
+        lecture,
+        and(
+          eq(subject.id, lecture.subjectId),
+          eq(chapter.id, lecture.chapterId),
+        ),
+      )
+      .leftJoin(
+        batchLectures,
+        and(
+          eq(batchSubjects.batchId, batchLectures.batchId),
+          eq(batchSubjects.subjectId, batchLectures.subjectId),
+          eq(batchLectures.lectureId, lecture.id),
+          eq(batchLectures.subjectId, lecture.subjectId),
+          eq(batchLectures.teacherId, lecture.teacherId),
+        ),
+      )
+      .leftJoin(
+        batchSubjectTeachers,
+        and(
+          eq(batchLectures.batchId, batchSubjectTeachers.batchId),
+          eq(batchLectures.subjectId, batchSubjectTeachers.subjectId),
+          eq(batchLectures.teacherId, batchSubjectTeachers.teacherId),
+        ),
+      )
+      .leftJoin(
+        teacherProfiles,
+        eq(batchSubjectTeachers.teacherId, teacherProfiles.id),
+      )
+      .leftJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(eq(batchSubjects.batchId, batchId))
+      .orderBy(
+        asc(batchSubjects.sortOrder),
+        asc(subject.name),
+        asc(chapter.sortOrder),
+        asc(chapter.title),
+        asc(lecture.createdAt),
+      );
   }
 
   // Ek lecture kis-kis batch me assigned hai (1 query, zero N+1)

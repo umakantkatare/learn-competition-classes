@@ -5,7 +5,7 @@ import {
   teacherProfiles,
 } from "@/db/schema/academic-schema";
 import { user } from "@/db/schema/auth-schema";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 
 export type Lecture = typeof lecture.$inferSelect;
 export type NewLecture = typeof lecture.$inferInsert;
@@ -33,6 +33,18 @@ export class LectureRepository {
     return result;
   }
 
+  async findManyByIds(
+    ids: string[],
+    executor: DbExecutor = db,
+  ): Promise<Lecture[]> {
+    if (ids.length === 0) return [];
+
+    return executor
+      .select()
+      .from(lecture)
+      .where(inArray(lecture.id, ids));
+  }
+
   // Chapter ke saare lectures teacher info ke saath (1 query, zero N+1)
   async findByChapterId(chapterId: string, executor: DbExecutor = db) {
     return executor
@@ -48,7 +60,7 @@ export class LectureRepository {
       .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .innerJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(lecture.chapterId, chapterId))
-      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
+      .orderBy(asc(lecture.createdAt));
   }
 
   // Batch ke saare lectures (via batch_lectures, 1 query, zero N+1)
@@ -67,7 +79,7 @@ export class LectureRepository {
       .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .innerJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(batchLectures.batchId, batchId))
-      .orderBy(asc(lecture.scheduledAt), asc(lecture.createdAt));
+      .orderBy(asc(lecture.createdAt));
   }
 
   async update(

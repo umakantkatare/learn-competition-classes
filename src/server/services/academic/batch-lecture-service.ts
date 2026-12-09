@@ -43,13 +43,32 @@ export class BatchLectureService {
     throw error;
   }
 
-  // 1. Single lecture assign (1 DB query)
+  private async createAssignmentRows(batchId: string, lectureIds: string[]) {
+    const lectures = await this.lectureRepo.findManyByIds(lectureIds);
+    if (lectures.length !== lectureIds.length) {
+      throw new AppError(
+        "One or more specified lectures do not exist.",
+        404,
+        "LECTURE_NOT_FOUND",
+        "lectureId",
+      );
+    }
+
+    return lectures.map((item) => ({
+      batchId,
+      lectureId: item.id,
+      subjectId: item.subjectId,
+      teacherId: item.teacherId,
+    }));
+  }
+
+  // 1. Assign one lecture to a batch.
   async assignLectureToBatch(batchId: string, lectureId: string) {
     try {
-      const created = await this.batchLectureRepo.create({
-        batchId,
+      const [assignment] = await this.createAssignmentRows(batchId, [
         lectureId,
-      });
+      ]);
+      const created = await this.batchLectureRepo.create(assignment);
 
       if (!created) {
         throw new AppError(
@@ -66,14 +85,14 @@ export class BatchLectureService {
     }
   }
 
-  // 2. Multiple lectures assign (1 DB query, zero N+1)
+  // 2. Assign multiple lectures to a batch without N+1 queries.
   async assignMultipleLectures(batchId: string, lectureIds: string[]) {
     const uniqueLectureIds = [...new Set(lectureIds)];
     if (uniqueLectureIds.length === 0) return [];
 
     try {
       return await this.batchLectureRepo.createMany(
-        uniqueLectureIds.map((lectureId) => ({ batchId, lectureId })),
+        await this.createAssignmentRows(batchId, uniqueLectureIds),
       );
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -81,14 +100,18 @@ export class BatchLectureService {
     }
   }
 
-  // 3. Ek hi lecture ko multiple batches me share/assign karo (1 DB query)
+  // 3. Assign one lecture to multiple batches.
   async assignLectureToBatches(lectureId: string, batchIds: string[]) {
     const uniqueBatchIds = [...new Set(batchIds)];
     if (uniqueBatchIds.length === 0) return [];
 
     try {
+      const [assignment] = await this.createAssignmentRows(
+        uniqueBatchIds[0],
+        [lectureId],
+      );
       return await this.batchLectureRepo.createMany(
-        uniqueBatchIds.map((batchId) => ({ batchId, lectureId })),
+        uniqueBatchIds.map((batchId) => ({ ...assignment, batchId })),
       );
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -101,6 +124,10 @@ export class BatchLectureService {
     const uniqueLectureIds = [...new Set(lectureIds)];
 
     try {
+      const assignments = await this.createAssignmentRows(
+        batchId,
+        uniqueLectureIds,
+      );
       await db.transaction(async (tx) => {
         await this.batchLectureRepo.deleteByBatchExcept(
           batchId,
@@ -109,10 +136,7 @@ export class BatchLectureService {
         );
 
         if (uniqueLectureIds.length > 0) {
-          await this.batchLectureRepo.createMany(
-            uniqueLectureIds.map((lectureId) => ({ batchId, lectureId })),
-            tx,
-          );
+          await this.batchLectureRepo.createMany(assignments, tx);
         }
       });
 
@@ -137,6 +161,74 @@ export class BatchLectureService {
     return rows.map(({ lecture: l, teacher }) => ({
       ...l,
       teacher,
+    }));
+  }
+
+  async getLiveClassScheduleOptions(batchId: string) {
+    const [batchItem, rows] = await Promise.all([
+      this.batchRepo.findById(batchId),
+      this.batchLectureRepo.findScheduleOptionsByBatchId(batchId),
+    ]);
+
+    if (!batchItem) {
+      throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
+    }
+
+    type ChapterOptions = {
+      id: string;
+      title: string;
+      lectures: { id: string; title: string; teacherName: string }[];
+    };
+    type SubjectOptions = {
+      id: string;
+      name: string;
+      chapters: Map<string, ChapterOptions>;
+    };
+
+    const subjects = new Map<string, SubjectOptions>();
+
+    for (const row of rows) {
+      let subjectOptions = subjects.get(row.subjectId);
+      if (!subjectOptions) {
+        subjectOptions = {
+          id: row.subjectId,
+          name: row.subjectName,
+          chapters: new Map(),
+        };
+        subjects.set(row.subjectId, subjectOptions);
+      }
+
+      if (!row.chapterId || !row.chapterTitle) continue;
+
+      let chapterOptions = subjectOptions.chapters.get(row.chapterId);
+      if (!chapterOptions) {
+        chapterOptions = {
+          id: row.chapterId,
+          title: row.chapterTitle,
+          lectures: [],
+        };
+        subjectOptions.chapters.set(row.chapterId, chapterOptions);
+      }
+
+      if (
+        row.assignedLectureId &&
+        row.lectureId &&
+        row.lectureTitle &&
+        row.lectureType === "LIVE" &&
+        row.teacherAssignmentActive &&
+        row.teacherName
+      ) {
+        chapterOptions.lectures.push({
+          id: row.lectureId,
+          title: row.lectureTitle,
+          teacherName: row.teacherName,
+        });
+      }
+    }
+
+    return [...subjects.values()].map(({ chapters, ...subjectOptions }) => ({
+      ...subjectOptions,
+      chapters: [...chapters.values()],
     }));
   }
 

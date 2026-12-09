@@ -74,6 +74,10 @@ export {
   createTeacherSchema,
   updateTeacherSchema,
 } from "./teacher-validations";
+export {
+  createChapterSchema,
+  updateChapterSchema,
+} from "./chapter-validation";
 
 export const userRoleSchema = z.enum(USER_ROLES);
 export type UserRole = z.infer<typeof userRoleSchema>;

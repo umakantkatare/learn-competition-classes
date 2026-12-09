@@ -5,6 +5,10 @@ export const USER_ROLES = ["admin", "manager", "teacher", "student"] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 
+export function isValidUserRole(role: unknown): role is UserRole {
+  return typeof role === "string" && USER_ROLES.some((value) => value === role);
+}
+
 export const ROLES = {
   ADMIN: "admin",
   MANAGER: "manager",
