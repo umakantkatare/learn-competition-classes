@@ -43,3 +43,63 @@ export async function startLiveClassAction(
     return handleActionError(error);
   }
 }
+
+export async function confirmLiveClassStartedAction(
+  id: string,
+): Promise<ActionResult<void>> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        message: "Authentication is required. Please log in.",
+        error: "Authentication is required. Please log in.",
+        status: 401,
+      };
+    }
+
+    const validatedId = liveClassIdSchema.parse(id);
+    await liveSessionService.confirmLiveClassStarted(validatedId, {
+      id: user.id,
+      role: user.role,
+    });
+
+    revalidatePath("/live-class");
+    revalidatePath("/teacher/live-classes");
+    revalidatePath(`/live-class/${validatedId}`);
+    return { success: true, status: 200 };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}
+
+export async function completeLiveClassAction(
+  id: string,
+): Promise<ActionResult<void>> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED",
+        message: "Authentication is required. Please log in.",
+        error: "Authentication is required. Please log in.",
+        status: 401,
+      };
+    }
+
+    const validatedId = liveClassIdSchema.parse(id);
+    await liveSessionService.completeLiveClass(validatedId, {
+      id: user.id,
+      role: user.role,
+    });
+
+    revalidatePath("/live-class");
+    revalidatePath("/teacher/live-classes");
+    revalidatePath(`/live-class/${validatedId}`);
+    return { success: true, status: 200 };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}

@@ -158,8 +158,8 @@ export function LiveClassList({ filters, hideScheduleTrigger = false }: LiveClas
                     <span>{liveClass.durationMinutes} minutes</span>
                   </div>
                   <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                    <span className="truncate">Batch: {liveClass.batchId}</span>
-                    <span className="truncate">Lecture: {liveClass.lectureId}</span>
+                    <span className="min-w-0 break-words">Batch: {liveClass.batchName}</span>
+                    <span className="min-w-0 break-words">Lecture: {liveClass.lectureTitle}</span>
                   </div>
                 </dl>
 

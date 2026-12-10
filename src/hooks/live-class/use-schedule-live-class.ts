@@ -31,8 +31,5 @@ export function useScheduleLiveClass() {
         queryKey: liveClassKeys.all,
       });
     },
-    onError: (error) => {
-      toast.error(error.message || "Failed to schedule live class.");
-    },
   });
 }

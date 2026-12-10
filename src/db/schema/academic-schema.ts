@@ -346,6 +346,38 @@ export const batchSubjects = pgTable(
   ],
 );
 
+export const batchChapters = pgTable(
+  "batch_chapters",
+  {
+    batchId: text("batch_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    chapterId: text("chapter_id").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.batchId, table.chapterId] }),
+    uniqueIndex("batch_chapters_batch_subject_chapter_unique").on(
+      table.batchId,
+      table.subjectId,
+      table.chapterId,
+    ),
+    foreignKey({
+      columns: [table.batchId, table.subjectId],
+      foreignColumns: [batchSubjects.batchId, batchSubjects.subjectId],
+      name: "batch_chapters_batch_subject_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.chapterId, table.subjectId],
+      foreignColumns: [chapter.id, chapter.subjectId],
+      name: "batch_chapters_chapter_subject_fk",
+    }).onDelete("cascade"),
+    index("batch_chapters_batch_subject_idx").on(
+      table.batchId,
+      table.subjectId,
+    ),
+    index("batch_chapters_chapterId_idx").on(table.chapterId),
+  ],
+);
+
 export const batchSubjectTeachers = pgTable(
   "batch_subject_teachers",
   {

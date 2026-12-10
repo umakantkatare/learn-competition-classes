@@ -4,6 +4,7 @@ const idSchema = z.string().trim().uuid("Invalid ID");
 
 export const createChapterSchema = z
   .object({
+    batchId: idSchema.optional(),
     subjectId: idSchema,
     title: z
       .string()

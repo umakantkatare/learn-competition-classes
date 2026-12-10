@@ -62,7 +62,8 @@ export default async function LearnBatchPage({
 
   const chaptersBySubject = await Promise.all(
     batch.subjects.map(async (subject) => {
-      const chapters = await chapterService.getChaptersBySubject(
+      const chapters = await chapterService.getChaptersByBatchAndSubject(
+        batchId,
         subject.subjectId,
       );
 

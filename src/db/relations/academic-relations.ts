@@ -10,6 +10,7 @@ import {
   chapter,
   lecture,
   batchSubjects,
+  batchChapters,
   batchSubjectTeachers,
   batchLectures,
   orders,
@@ -31,6 +32,7 @@ export const academicRelations = defineRelations(
     chapter,
     lecture,
     batchSubjects,
+    batchChapters,
     batchSubjectTeachers,
     batchLectures,
     orders,
@@ -163,6 +165,11 @@ export const academicRelations = defineRelations(
         to: r.batchSubjects.batchId,
       }),
 
+      batchChapters: r.many.batchChapters({
+        from: r.batch.id,
+        to: r.batchChapters.batchId,
+      }),
+
       batchLectures: r.many.batchLectures({
         from: r.batch.id,
         to: r.batchLectures.batchId,
@@ -210,6 +217,24 @@ export const academicRelations = defineRelations(
       }),
     },
 
+    // BATCH CHAPTERS (JUNCTION)
+    batchChapters: {
+      batch: r.one.batch({
+        from: r.batchChapters.batchId,
+        to: r.batch.id,
+      }),
+
+      subject: r.one.subject({
+        from: r.batchChapters.subjectId,
+        to: r.subject.id,
+      }),
+
+      chapter: r.one.chapter({
+        from: r.batchChapters.chapterId,
+        to: r.chapter.id,
+      }),
+    },
+
     // SUBJECT
     subject: {
       chapters: r.many.chapter({
@@ -226,6 +251,11 @@ export const academicRelations = defineRelations(
         from: r.subject.id,
         to: r.batchSubjects.subjectId,
       }),
+
+      batchChapters: r.many.batchChapters({
+        from: r.subject.id,
+        to: r.batchChapters.subjectId,
+      }),
     },
 
     // CHAPTER
@@ -238,6 +268,11 @@ export const academicRelations = defineRelations(
       lectures: r.many.lecture({
         from: r.chapter.id,
         to: r.lecture.chapterId,
+      }),
+
+      batchChapters: r.many.batchChapters({
+        from: r.chapter.id,
+        to: r.batchChapters.chapterId,
       }),
     },
 

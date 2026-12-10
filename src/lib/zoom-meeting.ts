@@ -54,10 +54,14 @@ function getZoomServerCredentials(): ZoomCredentials {
 async function getZoomAccessToken(
   credentials: ZoomCredentials,
 ): Promise<string> {
+  if (!ZOOM_OAUTH_URL) {
+    throw new ZoomIntegrationError("Zoom OAuth URL is not configured.");
+  }
+
   const auth = Buffer.from(
     `${credentials.clientId}:${credentials.clientSecret}`,
   ).toString("base64");
-  const tokenUrl = new URL(ZOOM_OAUTH_URL!);
+  const tokenUrl = new URL(ZOOM_OAUTH_URL);
   tokenUrl.searchParams.set("grant_type", "account_credentials");
   tokenUrl.searchParams.set("account_id", credentials.accountId);
 
@@ -75,6 +79,9 @@ async function getZoomAccessToken(
     typeof data.access_token !== "string" ||
     !data.access_token
   ) {
+    console.error("[ZOOM_AUTHENTICATION_FAILED]", {
+      status: response.status,
+    });
     throw new ZoomIntegrationError("Failed to authenticate with Zoom.");
   }
 
@@ -89,7 +96,20 @@ async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {
+    console.error("[ZOOM_INVALID_RESPONSE]", { status: response.status });
     throw new ZoomIntegrationError("Zoom returned an invalid response.");
+  }
+}
+
+function getZoomApiEndpoint(path: string): string {
+  if (!ZOOM_API) {
+    throw new ZoomIntegrationError("Zoom API URL is not configured.");
+  }
+
+  try {
+    return new URL(path, `${ZOOM_API.replace(/\/+$/, "")}/`).toString();
+  } catch {
+    throw new ZoomIntegrationError("Zoom API URL is invalid.");
   }
 }
 
@@ -119,7 +139,9 @@ export async function createZoomMeeting({
     const accessToken = await getZoomAccessToken(credentials);
 
     const meetingResponse = await fetch(
-      `${ZOOM_API}/users/${encodeURIComponent(credentials.hostUserId)}/meetings`,
+      getZoomApiEndpoint(
+        `users/${encodeURIComponent(credentials.hostUserId)}/meetings`,
+      ),
       {
         method: "POST",
         headers: {
@@ -226,7 +248,9 @@ export async function getZoomZakToken(): Promise<string> {
   try {
     const accessToken = await getZoomAccessToken(credentials);
     const zakUrl = new URL(
-      `${ZOOM_API}/users/${encodeURIComponent(credentials.hostUserId)}/token`,
+      getZoomApiEndpoint(
+        `users/${encodeURIComponent(credentials.hostUserId)}/token`,
+      ),
     );
     zakUrl.searchParams.set("type", "zak");
 
@@ -244,6 +268,9 @@ export async function getZoomZakToken(): Promise<string> {
       typeof data.token !== "string" ||
       !data.token
     ) {
+      console.error("[ZOOM_ZAK_REQUEST_FAILED]", {
+        status: response.status,
+      });
       throw new ZoomIntegrationError(
         "Failed to generate the teacher ZAK token.",
       );
@@ -269,7 +296,7 @@ export async function cancelZoomMeeting(meetingNumber: string): Promise<void> {
   try {
     const accessToken = await getZoomAccessToken(credentials);
     const response = await fetch(
-      `${ZOOM_API}/meetings/${encodeURIComponent(meetingNumber.trim())}`,
+      getZoomApiEndpoint(`meetings/${encodeURIComponent(meetingNumber.trim())}`),
       {
         method: "DELETE",
         headers: { Authorization: `Bearer ${accessToken}` },

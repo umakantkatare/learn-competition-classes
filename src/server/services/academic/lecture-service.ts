@@ -1,15 +1,23 @@
+import { db } from "@/db";
+import { BatchLectureRepository } from "@/server/repositories/academic/batch-lecture-repository";
+import { BatchSubjectTeacherRepository } from "@/server/repositories/academic/batch-subject-teacher-repository";
 import {
   LectureRepository,
   type NewLecture,
   type UpdateLecture,
 } from "@/server/repositories/academic/lecture-repository";
 import { ChapterRepository } from "@/server/repositories/academic/chapter-repository";
+import { BatchSubjectRepository } from "@/server/repositories/academic/batch-subject-repository";
 import { AppError, getPgError } from "@/helper/errors/app-error";
+import { createScheduledLectureSchema } from "@/validations/academic/lecture-validation";
 
 export class LectureService {
   constructor(
     private readonly lectureRepo = new LectureRepository(),
     private readonly chapterRepo = new ChapterRepository(),
+    private readonly batchSubjectRepo = new BatchSubjectRepository(),
+    private readonly batchLectureRepo = new BatchLectureRepository(),
+    private readonly batchSubjectTeacherRepo = new BatchSubjectTeacherRepository(),
   ) {}
 
   private handleDbError(error: unknown): never {
@@ -116,6 +124,113 @@ export class LectureService {
       }
 
       return created;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      this.handleDbError(error);
+    }
+  }
+
+  async createScheduledLecture(input: unknown) {
+    const data = createScheduledLectureSchema.parse(input);
+
+    try {
+      return await db.transaction(async (tx) => {
+        const [chapter, batchHasSubject, chapterAssociated, assignments] =
+          await Promise.all([
+          this.chapterRepo.findById(data.chapterId, tx),
+          this.batchSubjectRepo.exists(data.batchId, data.subjectId, tx),
+          this.chapterRepo.isAssociatedWithBatch(
+            data.batchId,
+            data.subjectId,
+            data.chapterId,
+            tx,
+          ),
+          this.batchSubjectTeacherRepo.findByBatchAndSubject(
+            data.batchId,
+            data.subjectId,
+            { activeOnly: true },
+            tx,
+          ),
+        ]);
+
+        if (!batchHasSubject) {
+          throw new AppError(
+            "The selected subject is not assigned to this batch.",
+            400,
+            "BATCH_SUBJECT_MISMATCH",
+            "subjectId",
+          );
+        }
+
+        if (!chapter) {
+          throw new AppError(
+            "The specified chapter does not exist.",
+            404,
+            "CHAPTER_NOT_FOUND",
+            "chapterId",
+          );
+        }
+
+        if (chapter.subjectId !== data.subjectId) {
+          throw new AppError(
+            "The chapter does not belong to the specified subject.",
+            400,
+            "CHAPTER_SUBJECT_MISMATCH",
+            "chapterId",
+          );
+        }
+
+        if (!chapterAssociated) {
+          throw new AppError(
+            "The selected chapter is not associated with this batch and subject.",
+            400,
+            "CHAPTER_BATCH_MISMATCH",
+            "chapterId",
+          );
+        }
+
+        const assignment = assignments.find(
+          (item) => item.teacherId === data.teacherId,
+        );
+        if (!assignment) {
+          throw new AppError(
+            "Choose a teacher actively assigned to this batch and subject.",
+            409,
+            "TEACHER_ASSIGNMENT_INACTIVE",
+            "teacherId",
+          );
+        }
+
+        const createdLecture = await this.lectureRepo.create(
+          {
+            title: data.title.trim(),
+            subjectId: data.subjectId,
+            chapterId: data.chapterId,
+            teacherId: assignment.teacherId,
+            lectureType: "LIVE",
+            isFreeDemo: false,
+          },
+          tx,
+        );
+
+        await this.batchLectureRepo.create(
+          {
+            batchId: data.batchId,
+            subjectId: data.subjectId,
+            teacherId: assignment.teacherId,
+            lectureId: createdLecture.id,
+          },
+          tx,
+        );
+
+        return {
+          lecture: createdLecture,
+          teacher: {
+            id: assignment.teacherId,
+            name: assignment.user.name,
+          },
+        };
+      });
     } catch (error) {
       if (error instanceof AppError) throw error;
       this.handleDbError(error);

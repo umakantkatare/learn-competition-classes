@@ -1,6 +1,10 @@
 import "server-only";
 
-import { createCipheriv, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+} from "node:crypto";
 import { AppError, getPgError } from "@/helper/errors/app-error";
 import {
   cancelZoomMeeting,
@@ -12,6 +16,7 @@ import {
 import {
   liveSessionRepository,
   type LiveSession,
+  type LiveSessionDetails,
 } from "@/server/repositories/live-class/live-session.repository";
 import { createLiveSessionSchema } from "@/validations/live-class/live-class-validation";
 import { updateLiveSessionSchema } from "@/validations/live-class/live-class-validation";
@@ -21,20 +26,39 @@ import type { UserRole } from "@/lib/permissions";
 export type ScheduledLiveSession = Omit<
   LiveSession,
   "zoomPasscodeEncrypted"
->;
+> &
+  Pick<
+    LiveSessionDetails,
+    | "batchName"
+    | "subjectName"
+    | "chapterTitle"
+    | "lectureTitle"
+    | "teacherName"
+  >;
 
 function getPasscodeEncryptionKey(): Buffer {
   const configuredKey = process.env.ZOOM_PASSCODE_ENCRYPTION_KEY?.trim();
+  const isHexEncodedKey =
+    !!configuredKey && /^[\da-fA-F]{64}$/.test(configuredKey);
+  const key = isHexEncodedKey ? Buffer.from(configuredKey, "hex") : null;
 
-  if (!configuredKey || !/^[\da-fA-F]{64}$/.test(configuredKey)) {
+  if (!key || key.length !== 32) {
+    console.error("[LIVE_SESSION_ENCRYPTION_CONFIG_INVALID]", {
+      variable: "ZOOM_PASSCODE_ENCRYPTION_KEY",
+      configurationPresent: !!configuredKey,
+      keyLength: configuredKey?.length ?? 0,
+      hexFormatValid: isHexEncodedKey,
+      decodedKeyBytes: key?.length ?? 0,
+      validationStatus: "invalid",
+    });
     throw new AppError(
-      "Zoom passcode encryption is not configured.",
+      "Zoom passcode encryption is misconfigured. Set ZOOM_PASSCODE_ENCRYPTION_KEY to the existing 32-byte key encoded as exactly 64 hexadecimal characters.",
       500,
       "ZOOM_ENCRYPTION_NOT_CONFIGURED",
     );
   }
 
-  return Buffer.from(configuredKey, "hex");
+  return key;
 }
 
 function encryptZoomPasscode(
@@ -56,6 +80,51 @@ function encryptZoomPasscode(
     cipher.getAuthTag().toString("base64"),
     encrypted.toString("base64"),
   ].join(":");
+}
+
+function decryptZoomPasscode(
+  encryptedPasscode: string | null,
+): string {
+  if (!encryptedPasscode) return "";
+  const key = getPasscodeEncryptionKey();
+
+  const [version, encodedIv, encodedAuthTag, encodedCiphertext, ...extra] =
+    encryptedPasscode.split(":");
+  if (
+    version !== "v1" ||
+    !encodedIv ||
+    !encodedAuthTag ||
+    encodedCiphertext === undefined ||
+    extra.length > 0
+  ) {
+    throw new AppError(
+      "The Zoom meeting passcode could not be read. Please contact support.",
+      500,
+      "ZOOM_PASSCODE_DECRYPTION_FAILED",
+    );
+  }
+
+  try {
+    const iv = Buffer.from(encodedIv, "base64");
+    const authTag = Buffer.from(encodedAuthTag, "base64");
+    const ciphertext = Buffer.from(encodedCiphertext, "base64");
+    if (iv.length !== 12 || authTag.length !== 16) {
+      throw new Error("Invalid encrypted passcode data.");
+    }
+
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]).toString("utf8");
+  } catch {
+    throw new AppError(
+      "The Zoom meeting passcode could not be read. Please contact support.",
+      500,
+      "ZOOM_PASSCODE_DECRYPTION_FAILED",
+    );
+  }
 }
 
 export class LiveSessionService {
@@ -265,25 +334,14 @@ export class LiveSessionService {
       this.handleDbError(error);
     }
 
-    return {
-      id: session.id,
-      batchId: session.batchId,
-      lectureId: session.lectureId,
-      createdBy: session.createdBy,
-      provider: session.provider,
-      status: session.status,
-      zoomMeetingId: session.zoomMeetingId,
-      zoomMeetingUuid: session.zoomMeetingUuid,
-      scheduledAt: session.scheduledAt,
-      startedAt: session.startedAt,
-      endedAt: session.endedAt,
-      durationMinutes: session.durationMinutes,
-      createdAt: session.createdAt,
-      updatedAt: session.updatedAt,
-    };
+    const details = await this.repository.findDetailsById(session.id);
+    return this.safeSession(session, details);
   }
 
-  private safeSession(session: LiveSession): ScheduledLiveSession {
+  private safeSession(
+    session: LiveSession,
+    details?: LiveSessionDetails,
+  ): ScheduledLiveSession {
     return {
       id: session.id,
       batchId: session.batchId,
@@ -299,6 +357,11 @@ export class LiveSessionService {
       durationMinutes: session.durationMinutes,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
+      batchName: details?.batchName ?? "Unknown batch",
+      subjectName: details?.subjectName ?? "Unknown subject",
+      chapterTitle: details?.chapterTitle ?? "Unassigned chapter",
+      lectureTitle: details?.lectureTitle ?? "Untitled lecture",
+      teacherName: details?.teacherName ?? "Unknown teacher",
     };
   }
 
@@ -313,23 +376,29 @@ export class LiveSessionService {
   }
 
   async listLiveClasses(actor: { id: string; role: UserRole }): Promise<ScheduledLiveSession[]> {
-    let sessions: LiveSession[];
+    let sessions: LiveSessionDetails[];
 
     if (actor.role === "admin" || actor.role === "manager") {
-      sessions = await this.repository.findAll();
+      sessions = await this.repository.findAllDetails();
     } else if (actor.role === "teacher") {
       const teacher = await teacherRepository.findByUserId(actor.id);
       if (!teacher) {
         throw new AppError("Teacher profile not found.", 404, "TEACHER_PROFILE_NOT_FOUND");
       }
-      sessions = await this.repository.findForTeacher(teacher.id);
+      const assignedSessions = await this.repository.findForTeacher(teacher.id);
+      sessions = await this.repository.findDetailsByIds(
+        assignedSessions.map((session) => session.id),
+      );
     } else if (actor.role === "student") {
-      sessions = await this.repository.findForStudent(actor.id);
+      const enrolledSessions = await this.repository.findForStudent(actor.id);
+      sessions = await this.repository.findDetailsByIds(
+        enrolledSessions.map((session) => session.id),
+      );
     } else {
       throw new AppError("You are not authorized to view live classes.", 403, "FORBIDDEN");
     }
 
-    return sessions.map((session) => this.safeSession(session));
+    return sessions.map((session) => this.safeSession(session, session));
   }
 
   async getLiveClass(
@@ -340,9 +409,10 @@ export class LiveSessionService {
     if (!session) {
       throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
     }
+    const details = await this.repository.findDetailsById(id);
 
     if (actor.role === "admin" || actor.role === "manager") {
-      return this.safeSession(session);
+      return this.safeSession(session, details);
     }
 
     if (actor.role === "teacher") {
@@ -351,14 +421,14 @@ export class LiveSessionService {
       if (!teacher || !assignment || assignment.teacherUserId !== actor.id) {
         throw new AppError("You are not authorized to view this live class.", 403, "FORBIDDEN");
       }
-      return this.safeSession(session);
+      return this.safeSession(session, details);
     }
 
     if (actor.role === "student") {
       if (!(await this.repository.hasActiveEnrollment(actor.id, session.batchId))) {
         throw new AppError("You are not authorized to view this live class.", 403, "FORBIDDEN");
       }
-      return this.safeSession(session);
+      return this.safeSession(session, details);
     }
 
     throw new AppError("You are not authorized to view this live class.", 403, "FORBIDDEN");
@@ -411,7 +481,8 @@ export class LiveSessionService {
     if (!updated) {
       throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
     }
-    return this.safeSession(updated);
+    const details = await this.repository.findDetailsById(updated.id);
+    return this.safeSession(updated, details);
   }
 
   async cancelLiveClass(
@@ -451,13 +522,20 @@ export class LiveSessionService {
     if (!cancelled) {
       throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
     }
-    return this.safeSession(cancelled);
+    const details = await this.repository.findDetailsById(cancelled.id);
+    return this.safeSession(cancelled, details);
   }
 
   async startLiveClass(
     id: string,
     actor: { id: string; role: UserRole },
-  ): Promise<{ sdkKey: string; meetingNumber: string; role: 1; signature: string; zakToken: string }> {
+  ): Promise<{
+    meetingNumber: string;
+    password: string;
+    role: 1;
+    signature: string;
+    zakToken: string;
+  }> {
     if (actor.role !== "teacher") {
       throw new AppError("Only the assigned teacher can start this live class.", 403, "FORBIDDEN");
     }
@@ -477,39 +555,163 @@ export class LiveSessionService {
       throw new AppError("The live class has no persisted Zoom meeting.", 409, "ZOOM_MEETING_MISSING");
     }
 
-    const teacher = await teacherRepository.findByUserId(actor.id);
-    const assignment = await this.repository.findSessionTeacher(session.id);
-    if (!teacher || !assignment || assignment.teacherProfileId !== teacher.id) {
-      throw new AppError("You are not assigned to start this live class.", 403, "FORBIDDEN");
+    await this.requireAssignedTeacher(session.id, actor.id);
+
+    let password: string;
+    try {
+      password = decryptZoomPasscode(session.zoomPasscodeEncrypted);
+    } catch (error) {
+      console.error("[LIVE_CLASS_PASSCODE_DECRYPTION_FAILED]", {
+        liveSessionId: id,
+      });
+      throw error;
     }
 
-    const [signature, zak] = await Promise.all([
-      generateMeetingSdkSignature(session.zoomMeetingId, 1),
-      getZoomZakToken(),
+    let signature: string;
+    try {
+      signature = await generateMeetingSdkSignature(session.zoomMeetingId, 1);
+    } catch (error) {
+      console.error("[LIVE_CLASS_SDK_SIGNATURE_FAILED]", {
+        liveSessionId: id,
+      });
+      if (error instanceof ZoomIntegrationError) {
+        throw new AppError(
+          error.message,
+          error.statusCode,
+          "ZOOM_SIGNATURE_GENERATION_FAILED",
+        );
+      }
+      throw error;
+    }
+
+    let zakToken: string;
+    try {
+      zakToken = await getZoomZakToken();
+    } catch (error) {
+      console.error("[LIVE_CLASS_ZAK_RETRIEVAL_FAILED]", {
+        liveSessionId: id,
+      });
+      if (error instanceof ZoomIntegrationError) {
+        throw new AppError(
+          "Zoom could not provide host credentials for this meeting. Please retry or contact support.",
+          error.statusCode,
+          "ZOOM_ZAK_UNAVAILABLE",
+        );
+      }
+      throw error;
+    }
+
+    return {
+      meetingNumber: session.zoomMeetingId,
+      password,
+      role: 1,
+      signature,
+      zakToken,
+    };
+  }
+
+  private async requireAssignedTeacher(
+    sessionId: string,
+    userId: string,
+  ): Promise<void> {
+    const [teacher, assignment] = await Promise.all([
+      teacherRepository.findByUserId(userId),
+      this.repository.findSessionTeacher(sessionId),
     ]);
-    const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID?.trim();
-    if (!sdkKey) {
-      throw new AppError("Meeting SDK credentials are not configured.", 500, "ZOOM_SDK_NOT_CONFIGURED");
+
+    if (
+      !teacher ||
+      !assignment ||
+      assignment.teacherProfileId !== teacher.id ||
+      assignment.teacherUserId !== userId
+    ) {
+      throw new AppError(
+        "You are not assigned to this live class.",
+        403,
+        "FORBIDDEN",
+      );
+    }
+  }
+
+  async confirmLiveClassStarted(
+    id: string,
+    actor: { id: string; role: UserRole },
+  ): Promise<void> {
+    if (actor.role !== "teacher") {
+      throw new AppError("Only the assigned teacher can start this live class.", 403, "FORBIDDEN");
+    }
+
+    const session = await this.repository.findById(id);
+    if (!session) {
+      throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    await this.requireAssignedTeacher(session.id, actor.id);
+
+    if (session.status === "LIVE") return;
+    if (session.status !== "CREATED") {
+      throw new AppError(
+        "This live class is no longer scheduled for startup.",
+        409,
+        "INVALID_LIVE_SESSION_STATE",
+      );
     }
 
     const updated = await this.repository.startIfCreated(id, new Date());
     if (!updated) {
-      throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
+      const current = await this.repository.findById(id);
+      if (current?.status === "LIVE") return;
+      throw new AppError(
+        "The live class status changed before Zoom startup was confirmed. Please refresh and retry.",
+        409,
+        "LIVE_SESSION_START_CONFLICT",
+      );
+    }
+  }
+
+  async completeLiveClass(
+    id: string,
+    actor: { id: string; role: UserRole },
+  ): Promise<void> {
+    if (actor.role !== "teacher") {
+      throw new AppError("Only the assigned teacher can end this live class.", 403, "FORBIDDEN");
     }
 
-    return {
-      sdkKey,
-      meetingNumber: session.zoomMeetingId,
-      role: 1,
-      signature,
-      zakToken: zak,
-    };
+    const session = await this.repository.findById(id);
+    if (!session) {
+      throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    await this.requireAssignedTeacher(session.id, actor.id);
+
+    if (session.status === "ENDED") return;
+    if (session.status !== "LIVE") {
+      throw new AppError(
+        "Only a live class can be ended.",
+        409,
+        "INVALID_LIVE_SESSION_STATE",
+      );
+    }
+
+    const updated = await this.repository.endIfLive(id, new Date());
+    if (!updated) {
+      const current = await this.repository.findById(id);
+      if (current?.status === "ENDED") return;
+      throw new AppError(
+        "The live class status changed before it could be ended.",
+        409,
+        "LIVE_SESSION_END_CONFLICT",
+      );
+    }
   }
 
   async getStudentJoinConfig(
     id: string,
     actor: { id: string; role: UserRole },
-  ): Promise<{ sdkKey: string; meetingNumber: string; role: 0; signature: string }> {
+  ): Promise<{
+    meetingNumber: string;
+    password: string;
+    role: 0;
+    signature: string;
+  }> {
     if (actor.role !== "student") {
       throw new AppError("Only enrolled students can join this live class.", 403, "FORBIDDEN");
     }
@@ -528,15 +730,36 @@ export class LiveSessionService {
       throw new AppError("The live class has no persisted Zoom meeting.", 409, "ZOOM_MEETING_MISSING");
     }
 
-    const signature = await generateMeetingSdkSignature(session.zoomMeetingId, 0);
-    const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID?.trim();
-    if (!sdkKey) {
-      throw new AppError("Meeting SDK credentials are not configured.", 500, "ZOOM_SDK_NOT_CONFIGURED");
+    let signature: string;
+    try {
+      signature = await generateMeetingSdkSignature(session.zoomMeetingId, 0);
+    } catch (error) {
+      console.error("[LIVE_CLASS_STUDENT_SIGNATURE_FAILED]", {
+        liveSessionId: id,
+      });
+      if (error instanceof ZoomIntegrationError) {
+        throw new AppError(
+          error.message,
+          error.statusCode,
+          "ZOOM_SIGNATURE_GENERATION_FAILED",
+        );
+      }
+      throw error;
+    }
+
+    let password: string;
+    try {
+      password = decryptZoomPasscode(session.zoomPasscodeEncrypted);
+    } catch (error) {
+      console.error("[LIVE_CLASS_PASSCODE_DECRYPTION_FAILED]", {
+        liveSessionId: id,
+      });
+      throw error;
     }
 
     return {
-      sdkKey,
       meetingNumber: session.zoomMeetingId,
+      password,
       role: 0,
       signature,
     };

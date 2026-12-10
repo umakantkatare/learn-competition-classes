@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import {
   batch,
+  batchChapters,
   batchLectures,
   batchSubjects,
   batchSubjectTeachers,
@@ -87,7 +88,20 @@ export class BatchLectureRepository {
       })
       .from(batchSubjects)
       .innerJoin(subject, eq(batchSubjects.subjectId, subject.id))
-      .leftJoin(chapter, eq(subject.id, chapter.subjectId))
+      .leftJoin(
+        batchChapters,
+        and(
+          eq(batchSubjects.batchId, batchChapters.batchId),
+          eq(batchSubjects.subjectId, batchChapters.subjectId),
+        ),
+      )
+      .leftJoin(
+        chapter,
+        and(
+          eq(batchChapters.chapterId, chapter.id),
+          eq(batchChapters.subjectId, chapter.subjectId),
+        ),
+      )
       .leftJoin(
         lecture,
         and(

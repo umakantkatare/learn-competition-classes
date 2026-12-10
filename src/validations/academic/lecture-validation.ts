@@ -38,6 +38,18 @@ export const createLectureSchema = baseLectureSchema
   })
   .strict();
 
+export const createScheduledLectureSchema = createLectureSchema
+  .pick({
+    title: true,
+    subjectId: true,
+    chapterId: true,
+  })
+  .extend({
+    batchId: idSchema,
+    teacherId: idSchema,
+  })
+  .strict();
+
 export const updateLectureSchema = baseLectureSchema
   .partial()
   .strict()
@@ -53,5 +65,8 @@ export const updateLectureSchema = baseLectureSchema
 
 export type CreateLectureInput = z.input<typeof createLectureSchema>;
 export type CreateLecturePayload = z.output<typeof createLectureSchema>;
+export type CreateScheduledLectureInput = z.output<
+  typeof createScheduledLectureSchema
+>;
 export type UpdateLectureInput = z.input<typeof updateLectureSchema>;
 export type UpdateLecturePayload = z.output<typeof updateLectureSchema>;

@@ -77,11 +77,23 @@ export function LiveClassDetails({
             </div>
             <div className="min-w-0">
               <dt className="text-muted-foreground">Batch</dt>
-              <dd className="mt-1 break-all">{liveClass.batchId}</dd>
+              <dd className="mt-1 break-words font-medium">{liveClass.batchName}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">Subject</dt>
+              <dd className="mt-1 break-words font-medium">{liveClass.subjectName}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">Chapter / Topic</dt>
+              <dd className="mt-1 break-words font-medium">{liveClass.chapterTitle}</dd>
             </div>
             <div className="min-w-0">
               <dt className="text-muted-foreground">Lecture</dt>
-              <dd className="mt-1 break-all">{liveClass.lectureId}</dd>
+              <dd className="mt-1 break-words font-medium">{liveClass.lectureTitle}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-muted-foreground">Assigned Teacher</dt>
+              <dd className="mt-1 break-words font-medium">{liveClass.teacherName}</dd>
             </div>
           </dl>
         </div>

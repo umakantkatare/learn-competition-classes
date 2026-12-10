@@ -6,6 +6,7 @@ import { requireAdminOrManager } from "@/lib/authorize";
 import { LectureService } from "@/server/services/academic/lecture-service";
 import {
   createLectureSchema,
+  createScheduledLectureSchema,
   updateLectureSchema,
 } from "@/validations/academic/academic-validations";
 import {
@@ -76,6 +77,39 @@ export async function createLectureAction(
     return {
       success: true,
       data: lecture,
+      message: "Lecture created successfully.",
+      status: 201,
+    };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}
+
+export async function createScheduledLectureAction(
+  input: z.input<typeof createScheduledLectureSchema>,
+): Promise<
+  ActionResult<
+    Awaited<ReturnType<LectureService["createScheduledLecture"]>>
+  >
+> {
+  try {
+    const authError = await authorizeLectureAction();
+    if (authError) return authError;
+
+    const validatedData = createScheduledLectureSchema.parse(input);
+    const result = await lectureService.createScheduledLecture(validatedData);
+
+    revalidateLecturePaths(
+      result.lecture.id,
+      [result.lecture.chapterId],
+      [result.lecture.subjectId],
+    );
+    revalidatePath(`/admin/batches/${validatedData.batchId}`);
+    revalidatePath(`/manager/batches/${validatedData.batchId}`);
+
+    return {
+      success: true,
+      data: result,
       message: "Lecture created successfully.",
       status: 201,
     };

@@ -22,23 +22,38 @@ export function StudentJoinLiveClass({ liveClass }: { liveClass: LiveClassesData
       <div className="fixed inset-0 z-50 overflow-auto bg-background">
         <LiveClassMeeting
           {...config}
-          password=""
           userName={session.data.user.name || "Student"}
+          onRetry={() => setConfig(null)}
         />
       </div>
     );
   }
 
-  async function handleJoin() {
-    if (mutation.isPending) return;
-    const result = await mutation.mutateAsync(liveClass.id);
-    setConfig(result);
-  }
-
   return (
-    <Button type="button" size="sm" className="w-full" onClick={handleJoin} disabled={mutation.isPending}>
-      {mutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />}
-      Join class
-    </Button>
+    <>
+      <Button
+        type="button"
+        size="sm"
+        className="w-full"
+        onClick={() =>
+          mutation.mutate(liveClass.id, {
+            onSuccess: setConfig,
+          })
+        }
+        disabled={mutation.isPending}
+      >
+        {mutation.isPending ? (
+          <Loader2 className="size-4 animate-spin" />
+        ) : (
+          <LogIn className="size-4" />
+        )}
+        {mutation.isPending ? "Joining..." : "Join class"}
+      </Button>
+      {mutation.error && (
+        <p role="alert" className="col-span-full text-sm text-destructive">
+          {mutation.error.message}
+        </p>
+      )}
+    </>
   );
 }

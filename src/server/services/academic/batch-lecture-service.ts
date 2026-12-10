@@ -2,6 +2,9 @@ import { db } from "@/db";
 import { BatchLectureRepository } from "@/server/repositories/academic/batch-lecture-repository";
 import { BatchRepository } from "@/server/repositories/academic/batch-repository";
 import { LectureRepository } from "@/server/repositories/academic/lecture-repository";
+import { BatchSubjectTeacherRepository } from "@/server/repositories/academic/batch-subject-teacher-repository";
+import { BatchSubjectRepository } from "@/server/repositories/academic/batch-subject-repository";
+import { ChapterRepository } from "@/server/repositories/academic/chapter-repository";
 import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class BatchLectureService {
@@ -9,6 +12,9 @@ export class BatchLectureService {
     private readonly batchLectureRepo = new BatchLectureRepository(),
     private readonly batchRepo = new BatchRepository(),
     private readonly lectureRepo = new LectureRepository(),
+    private readonly batchSubjectTeacherRepo = new BatchSubjectTeacherRepository(),
+    private readonly batchSubjectRepo = new BatchSubjectRepository(),
+    private readonly chapterRepo = new ChapterRepository(),
   ) {}
 
   private handleDbError(error: unknown): never {
@@ -54,12 +60,41 @@ export class BatchLectureService {
       );
     }
 
-    return lectures.map((item) => ({
-      batchId,
-      lectureId: item.id,
-      subjectId: item.subjectId,
-      teacherId: item.teacherId,
-    }));
+    return Promise.all(
+      lectures.map(async (item) => {
+        const [batchHasSubject, chapterAssociated] = await Promise.all([
+          this.batchSubjectRepo.exists(batchId, item.subjectId),
+          this.chapterRepo.isAssociatedWithBatch(
+            batchId,
+            item.subjectId,
+            item.chapterId,
+          ),
+        ]);
+
+        if (!batchHasSubject) {
+          throw new AppError(
+            "The lecture subject is not assigned to this batch.",
+            400,
+            "BATCH_SUBJECT_MISMATCH",
+          );
+        }
+
+        if (!chapterAssociated) {
+          throw new AppError(
+            "The lecture chapter is not associated with this batch and subject.",
+            400,
+            "CHAPTER_BATCH_MISMATCH",
+          );
+        }
+
+        return {
+          batchId,
+          lectureId: item.id,
+          subjectId: item.subjectId,
+          teacherId: item.teacherId,
+        };
+      }),
+    );
   }
 
   // 1. Assign one lecture to a batch.
@@ -106,13 +141,12 @@ export class BatchLectureService {
     if (uniqueBatchIds.length === 0) return [];
 
     try {
-      const [assignment] = await this.createAssignmentRows(
-        uniqueBatchIds[0],
-        [lectureId],
+      const assignments = await Promise.all(
+        uniqueBatchIds.map((batchId) =>
+          this.createAssignmentRows(batchId, [lectureId]),
+        ),
       );
-      return await this.batchLectureRepo.createMany(
-        uniqueBatchIds.map((batchId) => ({ ...assignment, batchId })),
-      );
+      return await this.batchLectureRepo.createMany(assignments.flat());
     } catch (error) {
       if (error instanceof AppError) throw error;
       this.handleDbError(error);
@@ -165,9 +199,12 @@ export class BatchLectureService {
   }
 
   async getLiveClassScheduleOptions(batchId: string) {
-    const [batchItem, rows] = await Promise.all([
+    const [batchItem, rows, assignments] = await Promise.all([
       this.batchRepo.findById(batchId),
       this.batchLectureRepo.findScheduleOptionsByBatchId(batchId),
+      this.batchSubjectTeacherRepo.findByBatchId(batchId, {
+        activeOnly: true,
+      }),
     ]);
 
     if (!batchItem) {
@@ -182,8 +219,22 @@ export class BatchLectureService {
     type SubjectOptions = {
       id: string;
       name: string;
+      teachers: { id: string; name: string }[];
       chapters: Map<string, ChapterOptions>;
     };
+
+    const teachersBySubject = new Map<
+      string,
+      { id: string; name: string }[]
+    >();
+    for (const assignment of assignments) {
+      const teachers = teachersBySubject.get(assignment.subjectId) ?? [];
+      teachers.push({
+        id: assignment.teacherId,
+        name: assignment.user.name,
+      });
+      teachersBySubject.set(assignment.subjectId, teachers);
+    }
 
     const subjects = new Map<string, SubjectOptions>();
 
@@ -193,6 +244,7 @@ export class BatchLectureService {
         subjectOptions = {
           id: row.subjectId,
           name: row.subjectName,
+          teachers: teachersBySubject.get(row.subjectId) ?? [],
           chapters: new Map(),
         };
         subjects.set(row.subjectId, subjectOptions);

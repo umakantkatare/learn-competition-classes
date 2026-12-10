@@ -1,13 +1,17 @@
 import { db } from "@/db";
 import {
+  batch,
   batchLectures,
+  chapter,
+  subject,
   batchSubjectTeachers,
   enrollment,
   lecture,
   teacherProfiles,
 } from "@/db/schema/academic-schema";
 import { liveSessions } from "@/db/schema/live-class-schema";
-import { and, desc, eq, ne, or, gt, isNull } from "drizzle-orm";
+import { user } from "@/db/schema/auth-schema";
+import { and, desc, eq, ne, or, gt, isNull, inArray } from "drizzle-orm";
 
 export type LiveSession = typeof liveSessions.$inferSelect;
 export type NewLiveSession = typeof liveSessions.$inferInsert;
@@ -17,6 +21,15 @@ export type UpdateLiveSession = Partial<
     "scheduledAt" | "durationMinutes" | "status" | "startedAt" | "endedAt"
   >
 >;
+export type LiveSessionDetails = LiveSession & {
+  batchName: string;
+  subjectName: string;
+  chapterTitle: string;
+  lectureTitle: string;
+  teacherName: string;
+  teacherProfileId: string | null;
+  teacherUserId: string | null;
+};
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type DbExecutor = typeof db | DbTransaction;
@@ -128,6 +141,162 @@ export class LiveSessionRepository {
     return result;
   }
 
+  private mapDetails(
+    rows: {
+      session: LiveSession;
+      batchName: string | null;
+      subjectName: string | null;
+      chapterTitle: string | null;
+      lectureTitle: string | null;
+      teacherName: string | null;
+      teacherProfileId: string | null;
+      teacherUserId: string | null;
+    }[],
+  ): LiveSessionDetails[] {
+    return rows.map((row) => ({
+      ...row.session,
+      batchName: row.batchName?.trim() || "Unknown batch",
+      subjectName: row.subjectName?.trim() || "Unknown subject",
+      chapterTitle: row.chapterTitle?.trim() || "Unassigned chapter",
+      lectureTitle: row.lectureTitle?.trim() || "Untitled lecture",
+      teacherName: row.teacherName?.trim() || "Unknown teacher",
+      teacherProfileId: row.teacherProfileId,
+      teacherUserId: row.teacherUserId,
+    }));
+  }
+
+  async findDetailsById(
+    id: string,
+    executor: DbExecutor = db,
+  ): Promise<LiveSessionDetails | undefined> {
+    const rows = await executor
+      .select({
+        session: liveSessions,
+        batchName: batch.title,
+        subjectName: subject.name,
+        chapterTitle: chapter.title,
+        lectureTitle: lecture.title,
+        teacherName: user.name,
+        teacherProfileId: teacherProfiles.id,
+        teacherUserId: user.id,
+      })
+      .from(liveSessions)
+      .leftJoin(batch, eq(liveSessions.batchId, batch.id))
+      .leftJoin(
+        batchLectures,
+        and(
+          eq(liveSessions.batchId, batchLectures.batchId),
+          eq(liveSessions.lectureId, batchLectures.lectureId),
+        ),
+      )
+      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(subject, eq(lecture.subjectId, subject.id))
+      .leftJoin(
+        chapter,
+        and(
+          eq(lecture.chapterId, chapter.id),
+          eq(lecture.subjectId, chapter.subjectId),
+        ),
+      )
+      .leftJoin(
+        teacherProfiles,
+        eq(batchLectures.teacherId, teacherProfiles.id),
+      )
+      .leftJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(eq(liveSessions.id, id))
+      .limit(1);
+
+    return this.mapDetails(rows)[0];
+  }
+
+  async findAllDetails(
+    executor: DbExecutor = db,
+  ): Promise<LiveSessionDetails[]> {
+    const rows = await executor
+      .select({
+        session: liveSessions,
+        batchName: batch.title,
+        subjectName: subject.name,
+        chapterTitle: chapter.title,
+        lectureTitle: lecture.title,
+        teacherName: user.name,
+        teacherProfileId: teacherProfiles.id,
+        teacherUserId: user.id,
+      })
+      .from(liveSessions)
+      .leftJoin(batch, eq(liveSessions.batchId, batch.id))
+      .leftJoin(
+        batchLectures,
+        and(
+          eq(liveSessions.batchId, batchLectures.batchId),
+          eq(liveSessions.lectureId, batchLectures.lectureId),
+        ),
+      )
+      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(subject, eq(lecture.subjectId, subject.id))
+      .leftJoin(
+        chapter,
+        and(
+          eq(lecture.chapterId, chapter.id),
+          eq(lecture.subjectId, chapter.subjectId),
+        ),
+      )
+      .leftJoin(
+        teacherProfiles,
+        eq(batchLectures.teacherId, teacherProfiles.id),
+      )
+      .leftJoin(user, eq(teacherProfiles.userId, user.id))
+      .orderBy(desc(liveSessions.scheduledAt));
+
+    return this.mapDetails(rows);
+  }
+
+  async findDetailsByIds(
+    ids: string[],
+    executor: DbExecutor = db,
+  ): Promise<LiveSessionDetails[]> {
+    if (ids.length === 0) return [];
+
+    const rows = await executor
+      .select({
+        session: liveSessions,
+        batchName: batch.title,
+        subjectName: subject.name,
+        chapterTitle: chapter.title,
+        lectureTitle: lecture.title,
+        teacherName: user.name,
+        teacherProfileId: teacherProfiles.id,
+        teacherUserId: user.id,
+      })
+      .from(liveSessions)
+      .leftJoin(batch, eq(liveSessions.batchId, batch.id))
+      .leftJoin(
+        batchLectures,
+        and(
+          eq(liveSessions.batchId, batchLectures.batchId),
+          eq(liveSessions.lectureId, batchLectures.lectureId),
+        ),
+      )
+      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(subject, eq(lecture.subjectId, subject.id))
+      .leftJoin(
+        chapter,
+        and(
+          eq(lecture.chapterId, chapter.id),
+          eq(lecture.subjectId, chapter.subjectId),
+        ),
+      )
+      .leftJoin(
+        teacherProfiles,
+        eq(batchLectures.teacherId, teacherProfiles.id),
+      )
+      .leftJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(inArray(liveSessions.id, ids))
+      .orderBy(desc(liveSessions.scheduledAt));
+
+    return this.mapDetails(rows);
+  }
+
   async update(
     id: string,
     data: UpdateLiveSession,
@@ -177,6 +346,19 @@ export class LiveSessionRepository {
       .update(liveSessions)
       .set({ status: "LIVE", startedAt })
       .where(and(eq(liveSessions.id, id), eq(liveSessions.status, "CREATED")))
+      .returning();
+    return result;
+  }
+
+  async endIfLive(
+    id: string,
+    endedAt: Date,
+    executor: DbExecutor = db,
+  ): Promise<LiveSession | undefined> {
+    const [result] = await executor
+      .update(liveSessions)
+      .set({ status: "ENDED", endedAt })
+      .where(and(eq(liveSessions.id, id), eq(liveSessions.status, "LIVE")))
       .returning();
     return result;
   }

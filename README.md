@@ -18,6 +18,10 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Live class passcode encryption
+
+Set `ZOOM_PASSCODE_ENCRYPTION_KEY` in `.env.local` to the existing 32-byte encryption key encoded as exactly 64 hexadecimal characters. Keep the same key used for previously encrypted Zoom passcodes; replacing it without migrating stored passcodes will make them unreadable.
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
 ## Learn More

@@ -5,12 +5,14 @@ import {
   type UpdateChapter,
 } from "@/server/repositories/academic/chapter-repository";
 import { SubjectRepository } from "@/server/repositories/academic/subject-repository";
+import { BatchSubjectRepository } from "@/server/repositories/academic/batch-subject-repository";
 import { AppError, getPgError } from "@/helper/errors/app-error";
 
 export class ChapterService {
   constructor(
     private readonly chapterRepo = new ChapterRepository(),
     private readonly subjectRepo = new SubjectRepository(),
+    private readonly batchSubjectRepo = new BatchSubjectRepository(),
   ) {}
 
   private handleDbError(error: unknown): never {
@@ -18,6 +20,15 @@ export class ChapterService {
 
     if (pgError?.code === "23503") {
       const constraint = pgError.constraint ?? "";
+
+      if (constraint.includes("batch_chapters_batch_subject")) {
+        throw new AppError(
+          "The selected subject is not assigned to this batch.",
+          400,
+          "BATCH_SUBJECT_MISMATCH",
+          "subjectId",
+        );
+      }
 
       if (constraint.includes("subject")) {
         throw new AppError(
@@ -50,8 +61,9 @@ export class ChapterService {
     throw error;
   }
 
-  async createChapter(data: NewChapter) {
+  async createChapter(data: NewChapter & { batchId?: string }) {
     const title = data.title?.trim();
+    const { batchId, ...chapterData } = data;
 
     if (!title) {
       throw new AppError(
@@ -73,13 +85,61 @@ export class ChapterService {
 
     try {
       return await db.transaction(async (tx) => {
+        const subject = await this.subjectRepo.findById(data.subjectId, tx);
+        if (!subject) {
+          throw new AppError(
+            "The specified subject does not exist.",
+            404,
+            "SUBJECT_NOT_FOUND",
+            "subjectId",
+          );
+        }
+
+        if (
+          batchId &&
+          !(await this.batchSubjectRepo.exists(
+            batchId,
+            data.subjectId,
+            tx,
+          ))
+        ) {
+          throw new AppError(
+            "The selected subject is not assigned to this batch.",
+            400,
+            "BATCH_SUBJECT_MISMATCH",
+            "subjectId",
+          );
+        }
+
+        if (batchId) {
+          const existingChapters =
+            await this.chapterRepo.findByBatchAndSubject(
+              batchId,
+              data.subjectId,
+              tx,
+            );
+          if (
+            existingChapters.some(
+              (chapter) =>
+                chapter.title.trim().toLowerCase() === title.toLowerCase(),
+            )
+          ) {
+            throw new AppError(
+              "A chapter with this title already exists for the selected batch and subject.",
+              409,
+              "CHAPTER_ALREADY_EXISTS",
+              "title",
+            );
+          }
+        }
+
         const sortOrder =
           data.sortOrder ??
           (await this.chapterRepo.getNextSortOrder(data.subjectId, tx));
 
         const created = await this.chapterRepo.create(
           {
-            ...data,
+            ...chapterData,
             title,
             sortOrder,
           },
@@ -88,6 +148,23 @@ export class ChapterService {
 
         if (!created) {
           throw new AppError("Failed to create chapter.", 500, "CREATE_FAILED");
+        }
+
+        if (batchId) {
+          const associated = await this.chapterRepo.associateWithBatch(
+            batchId,
+            data.subjectId,
+            created.id,
+            tx,
+          );
+
+          if (!associated) {
+            throw new AppError(
+              "The chapter is already associated with this batch.",
+              409,
+              "DUPLICATE_ASSOCIATION",
+            );
+          }
         }
 
         return created;
@@ -124,6 +201,33 @@ export class ChapterService {
     }
 
     return chapters;
+  }
+
+  async getChaptersByBatchAndSubject(batchId: string, subjectId: string) {
+    const [subject, batchHasSubject] = await Promise.all([
+      this.subjectRepo.findById(subjectId),
+      this.batchSubjectRepo.exists(batchId, subjectId),
+    ]);
+
+    if (!subject) {
+      throw new AppError(
+        "Subject not found.",
+        404,
+        "SUBJECT_NOT_FOUND",
+        "subjectId",
+      );
+    }
+
+    if (!batchHasSubject) {
+      throw new AppError(
+        "The selected subject is not assigned to this batch.",
+        400,
+        "BATCH_SUBJECT_MISMATCH",
+        "subjectId",
+      );
+    }
+
+    return this.chapterRepo.findByBatchAndSubject(batchId, subjectId);
   }
 
   async updateChapter(id: string, data: UpdateChapter) {

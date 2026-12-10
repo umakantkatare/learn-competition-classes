@@ -1,5 +1,8 @@
 import { db } from "@/db";
-import { chapter } from "@/db/schema/academic-schema";
+import {
+  batchChapters,
+  chapter,
+} from "@/db/schema/academic-schema";
 import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 
 export type Chapter = typeof chapter.$inferSelect;
@@ -49,6 +52,65 @@ export class ChapterRepository {
       .from(chapter)
       .where(eq(chapter.subjectId, subjectId))
       .orderBy(asc(chapter.sortOrder));
+  }
+
+  async findByBatchAndSubject(
+    batchId: string,
+    subjectId: string,
+    executor: DbExecutor = db,
+  ): Promise<Chapter[]> {
+    const rows = await executor
+      .select({ chapter })
+      .from(batchChapters)
+      .innerJoin(chapter, eq(batchChapters.chapterId, chapter.id))
+      .where(
+        and(
+          eq(batchChapters.batchId, batchId),
+          eq(batchChapters.subjectId, subjectId),
+          eq(chapter.subjectId, subjectId),
+        ),
+      )
+      .orderBy(asc(chapter.sortOrder));
+
+    return rows.map(({ chapter: item }) => item);
+  }
+
+  async associateWithBatch(
+    batchId: string,
+    subjectId: string,
+    chapterId: string,
+    executor: DbExecutor = db,
+  ): Promise<boolean> {
+    const [association] = await executor
+      .insert(batchChapters)
+      .values({ batchId, subjectId, chapterId })
+      .onConflictDoNothing({
+        target: [batchChapters.batchId, batchChapters.chapterId],
+      })
+      .returning();
+
+    return Boolean(association);
+  }
+
+  async isAssociatedWithBatch(
+    batchId: string,
+    subjectId: string,
+    chapterId: string,
+    executor: DbExecutor = db,
+  ): Promise<boolean> {
+    const [association] = await executor
+      .select({ chapterId: batchChapters.chapterId })
+      .from(batchChapters)
+      .where(
+        and(
+          eq(batchChapters.batchId, batchId),
+          eq(batchChapters.subjectId, subjectId),
+          eq(batchChapters.chapterId, chapterId),
+        ),
+      )
+      .limit(1);
+
+    return Boolean(association);
   }
 
   async update(

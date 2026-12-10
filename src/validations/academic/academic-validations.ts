@@ -45,6 +45,7 @@ export {
 export {
   lectureTypeSchema,
   createLectureSchema,
+  createScheduledLectureSchema,
   updateLectureSchema,
 } from "./lecture-validation";
 export {

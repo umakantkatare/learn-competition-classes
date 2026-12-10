@@ -8,11 +8,17 @@ export type LiveClassScheduleOptions = NonNullable<
   Awaited<ReturnType<typeof getLiveClassScheduleOptionsAction>>["data"]
 >;
 
+export const liveClassScheduleOptionsKeys = {
+  all: ["live-class-options", "lectures"] as const,
+  byBatch: (batchId: string) =>
+    [...liveClassScheduleOptionsKeys.all, batchId] as const,
+};
+
 export function useLiveClassLectures(batchId?: string) {
   const normalizedBatchId = batchId?.trim() ?? "";
 
   return useQuery<LiveClassScheduleOptions, ActionError>({
-    queryKey: ["live-class-options", "lectures", normalizedBatchId],
+    queryKey: liveClassScheduleOptionsKeys.byBatch(normalizedBatchId),
     enabled: Boolean(normalizedBatchId),
     staleTime: 60_000,
     queryFn: async () => {

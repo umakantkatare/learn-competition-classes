@@ -64,6 +64,10 @@ export async function createChapterAction(
     const chapter = await chapterService.createChapter(validatedData);
 
     revalidateChapterPaths(chapter.id, [chapter.subjectId]);
+    if (validatedData.batchId) {
+      revalidatePath(`/admin/batches/${validatedData.batchId}`);
+      revalidatePath(`/manager/batches/${validatedData.batchId}`);
+    }
 
     return {
       success: true,
@@ -129,6 +133,31 @@ export async function getChaptersBySubjectAction(
     const validatedSubjectId = uuidSchema.parse(subjectId);
     const chapters =
       await chapterService.getChaptersBySubject(validatedSubjectId);
+
+    return { success: true, data: chapters, status: 200 };
+  } catch (error: unknown) {
+    return handleActionError(error);
+  }
+}
+
+export async function getChaptersByBatchAndSubjectAction(
+  batchId: string,
+  subjectId: string,
+): Promise<
+  ActionResult<
+    Awaited<ReturnType<ChapterService["getChaptersByBatchAndSubject"]>>
+  >
+> {
+  try {
+    const authError = await authorizeChapterAction();
+    if (authError) return authError;
+
+    const validatedBatchId = uuidSchema.parse(batchId);
+    const validatedSubjectId = uuidSchema.parse(subjectId);
+    const chapters = await chapterService.getChaptersByBatchAndSubject(
+      validatedBatchId,
+      validatedSubjectId,
+    );
 
     return { success: true, data: chapters, status: 200 };
   } catch (error: unknown) {
