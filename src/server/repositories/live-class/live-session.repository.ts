@@ -1,7 +1,8 @@
 import { db } from "@/db";
 import {
   batch,
-  batchLectures,
+  batchChapters,
+  batchSubjects,
   chapter,
   subject,
   batchSubjectTeachers,
@@ -9,9 +10,22 @@ import {
   lecture,
   teacherProfiles,
 } from "@/db/schema/academic-schema";
-import { liveSessions } from "@/db/schema/live-class-schema";
+import {
+  liveSessions,
+  zoomMeetingCleanup,
+} from "@/db/schema/live-class-schema";
 import { user } from "@/db/schema/auth-schema";
-import { and, desc, eq, ne, or, gt, isNull, inArray } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 export type LiveSession = typeof liveSessions.$inferSelect;
 export type NewLiveSession = typeof liveSessions.$inferInsert;
@@ -42,21 +56,23 @@ export class LiveSessionRepository {
   ): Promise<typeof lecture.$inferSelect | undefined> {
     const [result] = await executor
       .select({ lecture })
-      .from(batchLectures)
+      .from(lecture)
       .innerJoin(
-        lecture,
+        batchSubjects,
         and(
-          eq(batchLectures.lectureId, lecture.id),
-          eq(batchLectures.subjectId, lecture.subjectId),
-          eq(batchLectures.teacherId, lecture.teacherId),
+          eq(batchSubjects.batchId, batchId),
+          eq(batchSubjects.subjectId, lecture.subjectId),
         ),
       )
-      .where(
+      .innerJoin(
+        batchChapters,
         and(
-          eq(batchLectures.batchId, batchId),
-          eq(batchLectures.lectureId, lectureId),
+          eq(batchChapters.batchId, batchId),
+          eq(batchChapters.subjectId, lecture.subjectId),
+          eq(batchChapters.chapterId, lecture.chapterId),
         ),
       )
+      .where(eq(lecture.id, lectureId))
       .limit(1);
 
     return result?.lecture;
@@ -72,17 +88,16 @@ export class LiveSessionRepository {
       .select({ teacherId: batchSubjectTeachers.teacherId })
       .from(batchSubjectTeachers)
       .innerJoin(
-        batchLectures,
+        lecture,
         and(
-          eq(batchSubjectTeachers.batchId, batchLectures.batchId),
-          eq(batchSubjectTeachers.subjectId, batchLectures.subjectId),
-          eq(batchSubjectTeachers.teacherId, batchLectures.teacherId),
+          eq(lecture.id, lectureId),
+          eq(lecture.subjectId, batchSubjectTeachers.subjectId),
+          eq(lecture.teacherId, batchSubjectTeachers.teacherId),
         ),
       )
       .where(
         and(
-          eq(batchLectures.batchId, batchId),
-          eq(batchLectures.lectureId, lectureId),
+          eq(batchSubjectTeachers.batchId, batchId),
           eq(batchSubjectTeachers.teacherId, teacherProfileId),
           eq(batchSubjectTeachers.isActive, true),
         ),
@@ -126,6 +141,66 @@ export class LiveSessionRepository {
       .returning();
 
     return result;
+  }
+
+  async findByIdempotencyKey(
+    idempotencyKey: string,
+    executor: DbExecutor = db,
+  ): Promise<LiveSession | undefined> {
+    const [result] = await executor
+      .select()
+      .from(liveSessions)
+      .where(eq(liveSessions.idempotencyKey, idempotencyKey))
+      .limit(1);
+
+    return result;
+  }
+
+  async recordZoomMeetingCleanupFailure(
+    zoomMeetingId: string,
+    idempotencyKey: string,
+    executor: DbExecutor = db,
+  ): Promise<void> {
+    await executor
+      .insert(zoomMeetingCleanup)
+      .values({ zoomMeetingId, idempotencyKey })
+      .onConflictDoUpdate({
+        target: zoomMeetingCleanup.zoomMeetingId,
+        set: {
+          idempotencyKey,
+          attemptCount: sql`${zoomMeetingCleanup.attemptCount} + 1`,
+          lastAttemptAt: new Date(),
+          resolvedAt: null,
+        },
+      });
+  }
+
+  async hasPendingZoomMeetingCleanup(
+    idempotencyKey: string,
+    executor: DbExecutor = db,
+  ): Promise<boolean> {
+    const [result] = await executor
+      .select({ id: zoomMeetingCleanup.id })
+      .from(zoomMeetingCleanup)
+      .where(
+        and(
+          eq(zoomMeetingCleanup.idempotencyKey, idempotencyKey),
+          isNull(zoomMeetingCleanup.resolvedAt),
+        ),
+      )
+      .limit(1);
+
+    return Boolean(result);
+  }
+
+  async resolveZoomMeetingCleanupFailure(
+    zoomMeetingId: string,
+    executor: DbExecutor = db,
+  ): Promise<void> {
+    await executor
+      .update(zoomMeetingCleanup)
+      .set({ resolvedAt: new Date() })
+      .where(eq(zoomMeetingCleanup.zoomMeetingId, zoomMeetingId));
   }
 
   async findById(
@@ -182,14 +257,7 @@ export class LiveSessionRepository {
       })
       .from(liveSessions)
       .leftJoin(batch, eq(liveSessions.batchId, batch.id))
-      .leftJoin(
-        batchLectures,
-        and(
-          eq(liveSessions.batchId, batchLectures.batchId),
-          eq(liveSessions.lectureId, batchLectures.lectureId),
-        ),
-      )
-      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(lecture, eq(liveSessions.lectureId, lecture.id))
       .leftJoin(subject, eq(lecture.subjectId, subject.id))
       .leftJoin(
         chapter,
@@ -198,10 +266,7 @@ export class LiveSessionRepository {
           eq(lecture.subjectId, chapter.subjectId),
         ),
       )
-      .leftJoin(
-        teacherProfiles,
-        eq(batchLectures.teacherId, teacherProfiles.id),
-      )
+      .leftJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .leftJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(liveSessions.id, id))
       .limit(1);
@@ -225,14 +290,7 @@ export class LiveSessionRepository {
       })
       .from(liveSessions)
       .leftJoin(batch, eq(liveSessions.batchId, batch.id))
-      .leftJoin(
-        batchLectures,
-        and(
-          eq(liveSessions.batchId, batchLectures.batchId),
-          eq(liveSessions.lectureId, batchLectures.lectureId),
-        ),
-      )
-      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(lecture, eq(liveSessions.lectureId, lecture.id))
       .leftJoin(subject, eq(lecture.subjectId, subject.id))
       .leftJoin(
         chapter,
@@ -241,10 +299,7 @@ export class LiveSessionRepository {
           eq(lecture.subjectId, chapter.subjectId),
         ),
       )
-      .leftJoin(
-        teacherProfiles,
-        eq(batchLectures.teacherId, teacherProfiles.id),
-      )
+      .leftJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .leftJoin(user, eq(teacherProfiles.userId, user.id))
       .orderBy(desc(liveSessions.scheduledAt));
 
@@ -270,14 +325,7 @@ export class LiveSessionRepository {
       })
       .from(liveSessions)
       .leftJoin(batch, eq(liveSessions.batchId, batch.id))
-      .leftJoin(
-        batchLectures,
-        and(
-          eq(liveSessions.batchId, batchLectures.batchId),
-          eq(liveSessions.lectureId, batchLectures.lectureId),
-        ),
-      )
-      .leftJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .leftJoin(lecture, eq(liveSessions.lectureId, lecture.id))
       .leftJoin(subject, eq(lecture.subjectId, subject.id))
       .leftJoin(
         chapter,
@@ -286,10 +334,7 @@ export class LiveSessionRepository {
           eq(lecture.subjectId, chapter.subjectId),
         ),
       )
-      .leftJoin(
-        teacherProfiles,
-        eq(batchLectures.teacherId, teacherProfiles.id),
-      )
+      .leftJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .leftJoin(user, eq(teacherProfiles.userId, user.id))
       .where(inArray(liveSessions.id, ids))
       .orderBy(desc(liveSessions.scheduledAt));
@@ -396,13 +441,19 @@ export class LiveSessionRepository {
       .select({ session: liveSessions })
       .from(liveSessions)
       .innerJoin(
-        batchLectures,
+        lecture,
+        eq(liveSessions.lectureId, lecture.id),
+      )
+      .innerJoin(
+        batchSubjectTeachers,
         and(
-          eq(liveSessions.batchId, batchLectures.batchId),
-          eq(liveSessions.lectureId, batchLectures.lectureId),
+          eq(batchSubjectTeachers.batchId, liveSessions.batchId),
+          eq(batchSubjectTeachers.subjectId, lecture.subjectId),
+          eq(batchSubjectTeachers.teacherId, lecture.teacherId),
+          eq(batchSubjectTeachers.isActive, true),
         ),
       )
-      .where(eq(batchLectures.teacherId, teacherProfileId))
+      .where(eq(batchSubjectTeachers.teacherId, teacherProfileId))
       .orderBy(desc(liveSessions.scheduledAt))
       .then((rows) => rows.map((row) => row.session));
   }
@@ -444,15 +495,21 @@ export class LiveSessionRepository {
       })
       .from(liveSessions)
       .innerJoin(
-        batchLectures,
+        lecture,
+        eq(liveSessions.lectureId, lecture.id),
+      )
+      .innerJoin(
+        batchSubjectTeachers,
         and(
-          eq(liveSessions.batchId, batchLectures.batchId),
-          eq(liveSessions.lectureId, batchLectures.lectureId),
+          eq(batchSubjectTeachers.batchId, liveSessions.batchId),
+          eq(batchSubjectTeachers.subjectId, lecture.subjectId),
+          eq(batchSubjectTeachers.teacherId, lecture.teacherId),
+          eq(batchSubjectTeachers.isActive, true),
         ),
       )
       .innerJoin(
         teacherProfiles,
-        eq(batchLectures.teacherId, teacherProfiles.id),
+        eq(lecture.teacherId, teacherProfiles.id),
       )
       .where(eq(liveSessions.id, sessionId))
       .limit(1);

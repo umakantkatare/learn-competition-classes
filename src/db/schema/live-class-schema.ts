@@ -6,7 +6,6 @@ import {
   integer,
   index,
   check,
-  foreignKey,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
@@ -17,7 +16,7 @@ import {
   recordingStatusEnum,
 } from "./live-class-enums";
 
-import { batchLectures } from "./academic-schema";
+import { batch, lecture } from "./academic-schema";
 import { user } from "./auth-schema";
 
 export const liveSessions = pgTable(
@@ -27,9 +26,17 @@ export const liveSessions = pgTable(
       .primaryKey()
       .$defaultFn(() => crypto.randomUUID()),
 
-    batchId: text("batch_id").notNull(),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => batch.id, { onDelete: "restrict" }),
 
-    lectureId: text("lecture_id").notNull(),
+    lectureId: text("lecture_id")
+      .notNull()
+      .references(() => lecture.id, { onDelete: "restrict" }),
+
+    idempotencyKey: text("idempotency_key"),
+
+    requestFingerprint: text("request_fingerprint"),
 
     createdBy: text("created_by")
       .notNull()
@@ -75,13 +82,6 @@ export const liveSessions = pgTable(
       .notNull(),
   },
   (table) => [
-    // Session lecture must be assigned to the selected batch
-    foreignKey({
-      columns: [table.batchId, table.lectureId],
-      foreignColumns: [batchLectures.batchId, batchLectures.lectureId],
-      name: "live_sessions_batch_lecture_fk",
-    }).onDelete("restrict"),
-
     index("live_sessions_batch_scheduled_at_idx").on(
       table.batchId,
       table.scheduledAt,
@@ -90,6 +90,10 @@ export const liveSessions = pgTable(
     index("live_sessions_created_by_idx").on(table.createdBy),
 
     index("live_sessions_zoom_meeting_id_idx").on(table.zoomMeetingId),
+
+    uniqueIndex("live_sessions_idempotency_key_unique_idx")
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
 
     index("live_sessions_status_idx").on(table.status),
 
@@ -176,6 +180,43 @@ export const lectureRecordings = pgTable(
           AND ${table.publishedAt} IS NOT NULL
         )
       `,
+    ),
+  ],
+);
+
+export const zoomMeetingCleanup = pgTable(
+  "zoom_meeting_cleanup",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+
+    zoomMeetingId: text("zoom_meeting_id").notNull().unique(),
+
+    idempotencyKey: text("idempotency_key").notNull(),
+
+    attemptCount: integer("attempt_count").default(1).notNull(),
+
+    lastAttemptAt: timestamp("last_attempt_at", {
+      withTimezone: true,
+    })
+      .defaultNow()
+      .notNull(),
+
+    resolvedAt: timestamp("resolved_at", {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+    })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("zoom_meeting_cleanup_pending_idx").on(
+      table.resolvedAt,
+      table.lastAttemptAt,
     ),
   ],
 );

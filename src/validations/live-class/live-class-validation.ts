@@ -26,12 +26,35 @@ const optionalNullableTextSchema = z.preprocess(
 export const createLiveSessionSchema = z
   .object({
     batchId: requiredTextSchema,
-    lectureId: requiredTextSchema,
+    subjectId: requiredTextSchema,
+    chapterId: requiredTextSchema.optional(),
+    newChapterTitle: z
+      .string()
+      .trim()
+      .min(2, "Chapter title must be at least 2 characters.")
+      .max(150, "Chapter title cannot exceed 150 characters.")
+      .optional(),
+    lectureTitle: z
+      .string()
+      .trim()
+      .min(3, "Lecture title must be at least 3 characters.")
+      .max(200, "Lecture title cannot exceed 200 characters."),
+    teacherId: requiredTextSchema.optional(),
+    idempotencyKey: z.string().uuid(),
     provider: liveSessionProviderSchema.default("ZOOM"),
     scheduledAt: z.coerce.date(),
     durationMinutes: z.coerce.number().int().positive().default(60),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    if (Boolean(value.chapterId) === Boolean(value.newChapterTitle)) {
+      context.addIssue({
+        code: "custom",
+        path: ["chapterId"],
+        message: "Select an existing chapter or enter a new chapter title.",
+      });
+    }
+  });
 
 export const updateLiveSessionSchema = z
   .object({

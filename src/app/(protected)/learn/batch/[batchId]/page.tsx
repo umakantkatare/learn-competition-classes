@@ -49,7 +49,7 @@ export default async function LearnBatchPage({
 
   const [batch, lectures] = await Promise.all([
     batchService.getBatchById(batchId),
-    batchLectureService.getLecturesForBatch(batchId),
+    batchLectureService.getPlayableLecturesForBatch(batchId),
   ]);
 
   if (!batch) {
@@ -138,6 +138,7 @@ export default async function LearnBatchPage({
               isFreeDemo: lecture.isFreeDemo,
               classNotesPdfUrl: lecture.classNotesPdfUrl,
               dppPdfUrl: lecture.dppPdfUrl,
+              recordingUrl: lecture.recordingUrl,
             })),
           };
         }),

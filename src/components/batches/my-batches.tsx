@@ -106,8 +106,8 @@ function EmptyBatches() {
         </h3>
 
         <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-          You haven&apos;t joined any batches yet. Explore our batches and enroll to
-          start learning.
+          You haven&apos;t joined any batches yet. Explore our batches and
+          enroll to start learning.
         </p>
 
         <Button className="mt-6" render={<Link href="/batches" />}>
@@ -143,8 +143,6 @@ const EnrollmentCard = memo(function EnrollmentCard({
 
         <Link
           href={learningUrl}
-          target="_blank"
-          rel="noopener noreferrer"
           className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:aspect-auto sm:h-[116px] sm:w-[193px]"
           aria-label={`Open ${batchTitle}`}
         >
@@ -174,8 +172,6 @@ const EnrollmentCard = memo(function EnrollmentCard({
             >
               {batchTitle}
             </h3>
-
-          
           </div>
 
           {/* Enrollment Dates */}
@@ -202,19 +198,9 @@ const EnrollmentCard = memo(function EnrollmentCard({
         {/* Learning Action */}
 
         <div className="w-full shrink-0 sm:w-[180px]">
-          <Button
-            className="h-10 w-full"
-            render={
-              <Link
-                href={learningUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-              />
-            }
-          >
-           
-              Go To Course
-              <ArrowRight className="ml-2 size-4" />
+          <Button className="h-10 w-full" render={<Link href={learningUrl} />}>
+            Go To Course
+            <ArrowRight className="ml-2 size-4" />
           </Button>
         </div>
       </CardContent>

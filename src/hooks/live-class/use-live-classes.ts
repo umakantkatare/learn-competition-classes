@@ -22,6 +22,8 @@ export function useLiveClasses() {
       const result = await getLiveClassesAction();
       return unwrapActionResult(result, "Failed to fetch live classes.");
     },
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
 }

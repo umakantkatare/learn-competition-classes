@@ -293,6 +293,8 @@ export const lecture = pgTable(
 
     dppPdfUrl: text("dpp_pdf_url"),
 
+    recordingUrl: text("recording_url"),
+
     createdAt: timestamp("created_at", {
       withTimezone: true,
     })

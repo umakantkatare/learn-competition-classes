@@ -10,8 +10,23 @@ import {
   subject,
   teacherProfiles,
 } from "@/db/schema/academic-schema";
+import {
+  lectureRecordings,
+  liveSessions,
+} from "@/db/schema/live-class-schema";
 import { user } from "@/db/schema/auth-schema";
-import { and, asc, desc, eq, notInArray } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  isNotNull,
+  ne,
+  notExists,
+  notInArray,
+  or,
+} from "drizzle-orm";
 
 export type BatchLecture = typeof batchLectures.$inferSelect;
 export type NewBatchLecture = typeof batchLectures.$inferInsert;
@@ -64,6 +79,63 @@ export class BatchLectureRepository {
       .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .innerJoin(user, eq(teacherProfiles.userId, user.id))
       .where(eq(batchLectures.batchId, batchId))
+      .orderBy(asc(lecture.createdAt));
+  }
+
+  async findPlayableLecturesByBatchId(
+    batchId: string,
+    executor: DbExecutor = db,
+  ) {
+    const liveSessionForLecture = executor
+      .select({ id: liveSessions.id })
+      .from(liveSessions)
+      .where(
+        eq(liveSessions.lectureId, lecture.id),
+      );
+
+    const publishedRecordingForLecture = executor
+      .select({ id: lectureRecordings.id })
+      .from(lectureRecordings)
+      .innerJoin(
+        liveSessions,
+        eq(lectureRecordings.liveSessionId, liveSessions.id),
+      )
+      .where(
+        and(
+          eq(liveSessions.batchId, batchId),
+          eq(liveSessions.lectureId, lecture.id),
+          eq(lectureRecordings.status, "PUBLISHED"),
+          isNotNull(lectureRecordings.bunnyVideoId),
+          isNotNull(lectureRecordings.publishedAt),
+        ),
+      );
+
+    return executor
+      .select({
+        lecture,
+        teacher: {
+          id: teacherProfiles.id,
+          name: user.name,
+          image: user.image,
+        },
+      })
+      .from(batchLectures)
+      .innerJoin(lecture, eq(batchLectures.lectureId, lecture.id))
+      .innerJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
+      .innerJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(
+        and(
+          eq(batchLectures.batchId, batchId),
+          or(
+            notExists(liveSessionForLecture),
+            and(
+              exists(publishedRecordingForLecture),
+              isNotNull(lecture.recordingUrl),
+              ne(lecture.recordingUrl, ""),
+            ),
+          ),
+        ),
+      )
       .orderBy(asc(lecture.createdAt));
   }
 

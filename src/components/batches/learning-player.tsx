@@ -20,6 +20,7 @@ type Lecture = {
   isFreeDemo: boolean;
   classNotesPdfUrl: string | null;
   dppPdfUrl: string | null;
+  recordingUrl: string | null;
 };
 
 type Chapter = {
@@ -45,13 +46,6 @@ type SelectedLesson =
   | { type: "preview" }
   | { type: "lecture"; lecture: Lecture }
   | null;
-
-function formatLectureType(lectureType: "LIVE" | "VOD") {
-  return lectureType
-    .toLowerCase()
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
 
 export default function LearningPlayer({
   course,
@@ -115,7 +109,7 @@ export default function LearningPlayer({
   const videoUrl =
     selectedLesson?.type === "preview"
       ? course.previewVideo
-      : null;
+      : selectedLecture?.recordingUrl ?? null;
 
   const playerTitle =
     selectedLesson?.type === "preview"
@@ -347,12 +341,6 @@ export default function LearningPlayer({
                                       <span className="block text-sm leading-5">
                                         {lecture.title}
                                       </span>
-
-                                      <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                                        {formatLectureType(
-                                          lecture.lectureType,
-                                        )}
-                                      </span>
                                     </span>
                                   </button>
                                 );
@@ -448,10 +436,6 @@ export default function LearningPlayer({
                     {selectedLecture.title}
                   </h3>
                 </div>
-
-                <span className="rounded-full border bg-background px-3 py-1.5 text-xs text-muted-foreground">
-                  {formatLectureType(selectedLecture.lectureType)}
-                </span>
               </div>
             )}
 

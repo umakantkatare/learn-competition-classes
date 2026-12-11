@@ -3,8 +3,11 @@ import "server-only";
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   randomBytes,
 } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
 import { AppError, getPgError } from "@/helper/errors/app-error";
 import {
   cancelZoomMeeting,
@@ -21,11 +24,16 @@ import {
 import { createLiveSessionSchema } from "@/validations/live-class/live-class-validation";
 import { updateLiveSessionSchema } from "@/validations/live-class/live-class-validation";
 import { teacherRepository } from "@/server/repositories/academic/teacher-repository";
+import { ChapterRepository } from "@/server/repositories/academic/chapter-repository";
+import { LectureRepository } from "@/server/repositories/academic/lecture-repository";
+import { BatchSubjectRepository } from "@/server/repositories/academic/batch-subject-repository";
+import { BatchSubjectTeacherRepository } from "@/server/repositories/academic/batch-subject-teacher-repository";
+import { BatchLectureRepository } from "@/server/repositories/academic/batch-lecture-repository";
 import type { UserRole } from "@/lib/permissions";
 
 export type ScheduledLiveSession = Omit<
   LiveSession,
-  "zoomPasscodeEncrypted"
+  "zoomPasscodeEncrypted" | "idempotencyKey" | "requestFingerprint"
 > &
   Pick<
     LiveSessionDetails,
@@ -131,6 +139,12 @@ export class LiveSessionService {
   constructor(
     private readonly repository = liveSessionRepository,
     private readonly createMeeting = createZoomMeeting,
+    private readonly chapterRepository = new ChapterRepository(),
+    private readonly lectureRepository = new LectureRepository(),
+    private readonly batchSubjectRepository = new BatchSubjectRepository(),
+    private readonly batchSubjectTeacherRepository =
+      new BatchSubjectTeacherRepository(),
+    private readonly batchLectureRepository = new BatchLectureRepository(),
   ) {}
 
   private handleDbError(error: unknown): never {
@@ -205,137 +219,381 @@ export class LiveSessionService {
       );
     }
 
-    let lecture;
-    let hasActiveTeacher: boolean;
-    let duplicate: LiveSession | undefined;
+    const requestFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          batchId: data.batchId,
+          subjectId: data.subjectId,
+          chapterId: data.chapterId ?? null,
+          newChapterTitle: data.newChapterTitle ?? null,
+          lectureTitle: data.lectureTitle,
+          teacherId: data.teacherId ?? null,
+          provider: data.provider,
+          scheduledAt: data.scheduledAt.toISOString(),
+          durationMinutes: data.durationMinutes,
+          createdBy: userId,
+        }),
+      )
+      .digest("hex");
 
+    let zoomMeeting: Awaited<ReturnType<typeof createZoomMeeting>> | undefined;
     try {
-      [lecture, duplicate] = await Promise.all([
-        this.repository.findLectureAssignedToBatch(data.batchId, data.lectureId),
-        this.repository.findDuplicateSchedule(
-          data.batchId,
-          data.lectureId,
-          data.scheduledAt,
-        ),
-      ]);
-    } catch (error) {
-      this.handleDbError(error);
-    }
+      const result = await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${data.idempotencyKey}, 0))`,
+        );
 
-    if (!lecture) {
-      throw new AppError(
-        "The selected lecture is not assigned to this batch.",
-        400,
-        "LECTURE_NOT_ASSIGNED_TO_BATCH",
-        "lectureId",
-      );
-    }
+        const existing = await this.repository.findByIdempotencyKey(
+          data.idempotencyKey,
+          tx,
+        );
+        if (existing) {
+          if (existing.requestFingerprint !== requestFingerprint) {
+            throw new AppError(
+              "This scheduling request key was already used with different details. Update the form and submit again.",
+              409,
+              "IDEMPOTENCY_KEY_REUSED",
+            );
+          }
 
-    if (lecture.lectureType !== "LIVE") {
-      throw new AppError(
-        "Only LIVE lectures can be scheduled as live classes.",
-        400,
-        "LECTURE_NOT_LIVE",
-        "lectureId",
-      );
-    }
+          const details = await this.repository.findDetailsById(existing.id, tx);
+          if (!details) {
+            throw new AppError(
+              "The previously scheduled live class could not be loaded.",
+              500,
+              "LIVE_SESSION_PERSISTENCE_FAILED",
+            );
+          }
+          return { session: existing, details };
+        }
 
-    if (!lecture.title.trim() || lecture.title.length > 200) {
-      throw new AppError(
-        "The lecture title must be between 1 and 200 characters to create a Zoom meeting.",
-        400,
-        "INVALID_ZOOM_MEETING_TOPIC",
-        "lectureId",
-      );
-    }
+        if (
+          await this.repository.hasPendingZoomMeetingCleanup(
+            data.idempotencyKey,
+            tx,
+          )
+        ) {
+          throw new AppError(
+            "A previous Zoom meeting for this request needs reconciliation before it can be retried.",
+            409,
+            "ZOOM_RECONCILIATION_REQUIRED",
+          );
+        }
 
-    try {
-      hasActiveTeacher = await this.repository.hasActiveTeacherAssignment(
-        data.batchId,
-        data.lectureId,
-        lecture.teacherId,
-      );
-    } catch (error) {
-      this.handleDbError(error);
-    }
+        if (
+          !(await this.batchSubjectRepository.exists(
+            data.batchId,
+            data.subjectId,
+            tx,
+          ))
+        ) {
+          throw new AppError(
+            "The selected subject is not assigned to this batch.",
+            400,
+            "DATABASE_VALIDATION_ERROR",
+            "subjectId",
+          );
+        }
 
-    if (!hasActiveTeacher) {
-      throw new AppError(
-        "The lecture's teacher does not have an active assignment to this batch and subject.",
-        409,
-        "TEACHER_ASSIGNMENT_INACTIVE",
-        "lectureId",
-      );
-    }
+        const assignments =
+          await this.batchSubjectTeacherRepository.findByBatchAndSubject(
+            data.batchId,
+            data.subjectId,
+            { activeOnly: true },
+            tx,
+          );
+        const assignment = data.teacherId
+          ? assignments.find((item) => item.teacherId === data.teacherId)
+          : assignments.length === 1
+            ? assignments[0]
+            : undefined;
+        if (!assignment) {
+          throw new AppError(
+            assignments.length === 0
+              ? "No active teacher is assigned to this batch and subject."
+              : "Select a teacher actively assigned to this batch and subject.",
+            409,
+            "TEACHER_ASSIGNMENT_INACTIVE",
+            "teacherId",
+          );
+        }
 
-    if (duplicate) {
-      throw new AppError(
-        "A live class is already scheduled for this lecture and time.",
-        409,
-        "DUPLICATE_LIVE_SESSION",
-        "scheduledAt",
-      );
-    }
+        let resolvedChapterId = data.chapterId;
+        const newChapterTitle = data.newChapterTitle?.trim();
+        let newChapterSortOrder = 0;
+        if (resolvedChapterId) {
+          const selectedChapter = await this.chapterRepository.findById(
+            resolvedChapterId,
+            tx,
+          );
+          const isAssociated =
+            selectedChapter?.subjectId === data.subjectId &&
+            (await this.chapterRepository.isAssociatedWithBatch(
+              data.batchId,
+              data.subjectId,
+              resolvedChapterId,
+              tx,
+            ));
+          if (!isAssociated) {
+            throw new AppError(
+              "The selected chapter is not associated with this batch and subject.",
+              400,
+              "DATABASE_VALIDATION_ERROR",
+              "chapterId",
+            );
+          }
+        } else {
+          if (!newChapterTitle) {
+            throw new AppError(
+              "Enter a chapter title.",
+              400,
+              "DATABASE_VALIDATION_ERROR",
+              "newChapterTitle",
+            );
+          }
+          const existingChapters =
+            await this.chapterRepository.findByBatchAndSubject(
+              data.batchId,
+              data.subjectId,
+              tx,
+            );
+          if (
+            existingChapters.some(
+              (item) =>
+                item.title.trim().toLowerCase() ===
+                newChapterTitle.toLowerCase(),
+            )
+          ) {
+            throw new AppError(
+              "A chapter with this title already exists for the selected batch and subject.",
+              409,
+              "CHAPTER_ALREADY_EXISTS",
+              "newChapterTitle",
+            );
+          }
+          newChapterSortOrder = await this.chapterRepository.getNextSortOrder(
+            data.subjectId,
+            tx,
+          );
+        }
 
-    // Validate the encryption key before creating a remote meeting.
-    const encryptionKey = getPasscodeEncryptionKey();
+        const encryptionKey = getPasscodeEncryptionKey();
+        try {
+          zoomMeeting = await this.createMeeting({
+            topic: data.lectureTitle,
+            startTime: data.scheduledAt,
+            durationMinutes: data.durationMinutes,
+          });
+        } catch (error) {
+          if (error instanceof ZoomIntegrationError) {
+            throw new AppError(
+              error.message,
+              error.statusCode,
+              "ZOOM_MEETING_CREATION_FAILED",
+            );
+          }
+          throw new AppError(
+            "Unable to create the Zoom meeting.",
+            502,
+            "ZOOM_MEETING_CREATION_FAILED",
+          );
+        }
 
-    let zoomMeeting;
-    try {
-      zoomMeeting = await this.createMeeting({
-        topic: lecture.title,
-        startTime: data.scheduledAt,
-        durationMinutes: data.durationMinutes,
+        if (!resolvedChapterId) {
+          if (!newChapterTitle) {
+            throw new AppError(
+              "Enter a chapter title.",
+              400,
+              "DATABASE_VALIDATION_ERROR",
+              "newChapterTitle",
+            );
+          }
+          try {
+            const createdChapter = await this.chapterRepository.create(
+              {
+                subjectId: data.subjectId,
+                title: newChapterTitle,
+                sortOrder: newChapterSortOrder,
+              },
+              tx,
+            );
+            resolvedChapterId = createdChapter.id;
+            const associated = await this.chapterRepository.associateWithBatch(
+              data.batchId,
+              data.subjectId,
+              resolvedChapterId,
+              tx,
+            );
+            if (!associated) {
+              throw new Error("Chapter association was not created.");
+            }
+          } catch (error) {
+            console.error("[LIVE_CLASS_CHAPTER_CREATE_FAILED]", {
+              databaseCode: getPgError(error)?.code ?? "UNKNOWN",
+            });
+            throw new AppError(
+              "The chapter could not be created for this live class.",
+              500,
+              "CHAPTER_CREATION_FAILED",
+            );
+          }
+        }
+
+        if (!resolvedChapterId) {
+          throw new AppError(
+            "The live class chapter could not be resolved.",
+            400,
+            "DATABASE_VALIDATION_ERROR",
+            "chapterId",
+          );
+        }
+
+        let createdLecture;
+        try {
+          createdLecture = await this.lectureRepository.create(
+            {
+              title: data.lectureTitle,
+              subjectId: data.subjectId,
+              chapterId: resolvedChapterId,
+              teacherId: assignment.teacherId,
+              lectureType: "LIVE",
+              isFreeDemo: false,
+            },
+            tx,
+          );
+        } catch (error) {
+          console.error("[LIVE_CLASS_LECTURE_CREATE_FAILED]", {
+            databaseCode: getPgError(error)?.code ?? "UNKNOWN",
+          });
+          throw new AppError(
+            "The lecture could not be created for this live class.",
+            500,
+            "LECTURE_CREATION_FAILED",
+          );
+        }
+
+        try {
+          await this.batchLectureRepository.create(
+            {
+              batchId: data.batchId,
+              subjectId: data.subjectId,
+              teacherId: assignment.teacherId,
+              lectureId: createdLecture.id,
+            },
+            tx,
+          );
+        } catch (error) {
+          console.error("[LIVE_CLASS_BATCH_LECTURE_ASSOCIATION_FAILED]", {
+            databaseCode: getPgError(error)?.code ?? "UNKNOWN",
+          });
+          throw new AppError(
+            "The lecture could not be associated with the selected batch.",
+            500,
+            "LECTURE_CREATION_FAILED",
+          );
+        }
+
+        let session: LiveSession;
+        try {
+          session = await this.repository.create(
+            {
+              batchId: data.batchId,
+              lectureId: createdLecture.id,
+              createdBy: userId,
+              provider: data.provider,
+              status: "CREATED",
+              zoomMeetingId: String(zoomMeeting.id),
+              zoomMeetingUuid: zoomMeeting.uuid,
+              zoomPasscodeEncrypted: encryptZoomPasscode(
+                zoomMeeting.password,
+                encryptionKey,
+              ),
+              scheduledAt: data.scheduledAt,
+              durationMinutes: data.durationMinutes,
+              idempotencyKey: data.idempotencyKey,
+              requestFingerprint,
+            },
+            tx,
+          );
+        } catch (error) {
+          console.error("[LIVE_SESSION_PERSIST_ERROR]", {
+            databaseCode: getPgError(error)?.code ?? "UNKNOWN",
+          });
+          throw new AppError(
+            "The live class could not be saved.",
+            500,
+            "LIVE_SESSION_PERSISTENCE_FAILED",
+          );
+        }
+
+        let details: LiveSessionDetails | undefined;
+        try {
+          details = await this.repository.findDetailsById(session.id, tx);
+        } catch (error) {
+          console.error("[LIVE_SESSION_DETAILS_PERSIST_ERROR]", {
+            databaseCode: getPgError(error)?.code ?? "UNKNOWN",
+          });
+          throw new AppError(
+            "The live class could not be loaded after saving.",
+            500,
+            "LIVE_SESSION_PERSISTENCE_FAILED",
+          );
+        }
+        if (!details) {
+          throw new AppError(
+            "The live class could not be loaded after saving.",
+            500,
+            "LIVE_SESSION_PERSISTENCE_FAILED",
+          );
+        }
+        return { session, details };
       });
+
+      return this.safeSession(result.session, result.details);
     } catch (error) {
-      if (error instanceof ZoomIntegrationError) {
+      if (zoomMeeting) {
+        try {
+          await cancelZoomMeeting(String(zoomMeeting.id));
+        } catch {
+          console.error("[LIVE_SESSION_ZOOM_RECONCILIATION_REQUIRED]", {
+            zoomMeetingId: String(zoomMeeting.id),
+            idempotencyKey: data.idempotencyKey,
+          });
+          try {
+            await this.repository.recordZoomMeetingCleanupFailure(
+              String(zoomMeeting.id),
+              data.idempotencyKey,
+            );
+          } catch {
+            console.error(
+              "[LIVE_SESSION_ZOOM_RECONCILIATION_RECORD_FAILED]",
+              {
+                zoomMeetingId: String(zoomMeeting.id),
+                idempotencyKey: data.idempotencyKey,
+              },
+            );
+          }
+        }
+      }
+
+      if (error instanceof AppError) throw error;
+      const pgError = getPgError(error);
+      if (pgError?.code === "23505" || pgError?.code === "23503") {
+        this.handleDbError(error);
+      }
+      if (zoomMeeting) {
         throw new AppError(
-          error.message,
-          error.statusCode,
-          "ZOOM_MEETING_CREATION_FAILED",
+          "The live class could not be saved.",
+          500,
+          "LIVE_SESSION_PERSISTENCE_FAILED",
         );
       }
-
       throw new AppError(
-        "Unable to create the Zoom meeting.",
-        502,
-        "ZOOM_MEETING_CREATION_FAILED",
+        "The scheduling details could not be validated.",
+        500,
+        "DATABASE_VALIDATION_ERROR",
       );
     }
-
-    let session: LiveSession;
-    try {
-      session = await this.repository.create({
-        batchId: data.batchId,
-        lectureId: data.lectureId,
-        createdBy: userId,
-        provider: data.provider,
-        status: "CREATED",
-        zoomMeetingId: String(zoomMeeting.id),
-        zoomMeetingUuid: zoomMeeting.uuid,
-        zoomPasscodeEncrypted: encryptZoomPasscode(
-          zoomMeeting.password,
-          encryptionKey,
-        ),
-        scheduledAt: data.scheduledAt,
-        durationMinutes: data.durationMinutes,
-      });
-    } catch (error) {
-      console.error("[LIVE_SESSION_PERSIST_ERROR]", {
-        zoomMeetingId: zoomMeeting.id,
-      });
-      try {
-        await cancelZoomMeeting(String(zoomMeeting.id));
-      } catch {
-        console.error("[LIVE_SESSION_ZOOM_RECONCILIATION_REQUIRED]", {
-          zoomMeetingId: zoomMeeting.id,
-        });
-      }
-      this.handleDbError(error);
-    }
-
-    const details = await this.repository.findDetailsById(session.id);
-    return this.safeSession(session, details);
   }
 
   private safeSession(
@@ -544,9 +802,9 @@ export class LiveSessionService {
     if (!session) {
       throw new AppError("Live class not found.", 404, "LIVE_SESSION_NOT_FOUND");
     }
-    if (session.status !== "CREATED") {
+    if (session.status !== "CREATED" && session.status !== "LIVE") {
       throw new AppError(
-        "Only a scheduled live class can be started.",
+        "This live class is no longer available to join.",
         409,
         "INVALID_LIVE_SESSION_STATE",
       );

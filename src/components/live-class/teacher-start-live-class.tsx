@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, Play } from "lucide-react";
+import { Loader2, LogIn, Play } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import {
   useCompleteLiveClass,
@@ -38,9 +38,11 @@ export function TeacherStartLiveClass({ liveClass }: { liveClass: LiveClassesDat
     );
   }
 
-  if (liveClass.status !== "CREATED") {
+  if (liveClass.status !== "CREATED" && liveClass.status !== "LIVE") {
     return null;
   }
+
+  const isLive = liveClass.status === "LIVE";
 
   return (
     <>
@@ -57,10 +59,18 @@ export function TeacherStartLiveClass({ liveClass }: { liveClass: LiveClassesDat
       >
         {mutation.isPending ? (
           <Loader2 className="size-4 animate-spin" />
+        ) : isLive ? (
+          <LogIn className="size-4" />
         ) : (
           <Play className="size-4" />
         )}
-        {mutation.isPending ? "Starting..." : "Start class"}
+        {mutation.isPending
+          ? isLive
+            ? "Joining..."
+            : "Starting..."
+          : isLive
+            ? "Join Class"
+            : "Start Class"}
       </Button>
       {mutation.error && (
         <p role="alert" className="col-span-full text-sm text-destructive">

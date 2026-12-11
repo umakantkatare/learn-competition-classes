@@ -198,6 +198,22 @@ export class BatchLectureService {
     }));
   }
 
+  async getPlayableLecturesForBatch(batchId: string) {
+    const [batchItem, rows] = await Promise.all([
+      this.batchRepo.findById(batchId),
+      this.batchLectureRepo.findPlayableLecturesByBatchId(batchId),
+    ]);
+
+    if (!batchItem) {
+      throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
+    }
+
+    return rows.map(({ lecture: l, teacher }) => ({
+      ...l,
+      teacher,
+    }));
+  }
+
   async getLiveClassScheduleOptions(batchId: string) {
     const [batchItem, rows, assignments] = await Promise.all([
       this.batchRepo.findById(batchId),

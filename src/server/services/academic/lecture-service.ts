@@ -1,5 +1,4 @@
 import { db } from "@/db";
-import { BatchLectureRepository } from "@/server/repositories/academic/batch-lecture-repository";
 import { BatchSubjectTeacherRepository } from "@/server/repositories/academic/batch-subject-teacher-repository";
 import {
   LectureRepository,
@@ -16,7 +15,6 @@ export class LectureService {
     private readonly lectureRepo = new LectureRepository(),
     private readonly chapterRepo = new ChapterRepository(),
     private readonly batchSubjectRepo = new BatchSubjectRepository(),
-    private readonly batchLectureRepo = new BatchLectureRepository(),
     private readonly batchSubjectTeacherRepo = new BatchSubjectTeacherRepository(),
   ) {}
 
@@ -209,16 +207,6 @@ export class LectureService {
             teacherId: assignment.teacherId,
             lectureType: "LIVE",
             isFreeDemo: false,
-          },
-          tx,
-        );
-
-        await this.batchLectureRepo.create(
-          {
-            batchId: data.batchId,
-            subjectId: data.subjectId,
-            teacherId: assignment.teacherId,
-            lectureId: createdLecture.id,
           },
           tx,
         );
