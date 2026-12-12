@@ -130,9 +130,16 @@ export function LiveClassMeeting({
         });
 
         await new Promise<void>((resolve, reject) => {
+          // SDK 6.10.5 has no per-role visibility option for whiteboards or native screen sharing.
           ZoomMtg.init({
             leaveUrl: `${window.location.origin}/live-class`,
             patchJsMedia: true,
+            showMeetingHeader: false,
+            meetingInfo: [],
+            disableInvite: role === 0,
+            disableCallOut: role === 0,
+            disableRecord: role === 0,
+            isSupportBreakout: role === 1,
             success: resolve,
             error: reject,
           });

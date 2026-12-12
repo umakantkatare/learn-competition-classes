@@ -208,9 +208,10 @@ export class BatchLectureService {
       throw new AppError("Batch not found.", 404, "BATCH_NOT_FOUND", "batchId");
     }
 
-    return rows.map(({ lecture: l, teacher }) => ({
+    return rows.map(({ lecture: l, teacher, bunnyVideoId }) => ({
       ...l,
       teacher,
+      bunnyVideoId,
     }));
   }
 

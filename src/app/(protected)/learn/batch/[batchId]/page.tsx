@@ -1,17 +1,20 @@
 
-import { redirect } from "next/navigation";
+import { forbidden, redirect } from "next/navigation";
 
 import LearningPlayer from "@/components/batches/learning-player";
 import { getCurrentUser } from "@/lib/authorize";
+import { ROLES } from "@/lib/permissions";
 import { BatchLectureService } from "@/server/services/academic/batch-lecture-service";
 import { BatchService } from "@/server/services/academic/batch-service";
 import { ChapterService } from "@/server/services/academic/chapter-service";
 import { EnrollmentService } from "@/server/services/academic/enrollment-service";
+import { LectureProgressService } from "@/server/services/academic/lecture-progress-service";
 
 const batchService = new BatchService();
 const enrollmentService = new EnrollmentService();
 const batchLectureService = new BatchLectureService();
 const chapterService = new ChapterService();
+const lectureProgressService = new LectureProgressService();
 
 export default async function LearnBatchPage({
   params,
@@ -26,6 +29,9 @@ export default async function LearnBatchPage({
 
   if (!user) {
     redirect("/sign-in");
+  }
+  if (user.role !== ROLES.STUDENT) {
+    forbidden();
   }
 
   const { batchId } = await params;
@@ -47,9 +53,10 @@ export default async function LearnBatchPage({
   /* Fetch Batch and Lectures                                                 */
   /* ------------------------------------------------------------------------ */
 
-  const [batch, lectures] = await Promise.all([
+  const [batch, lectures, progressRecords] = await Promise.all([
     batchService.getBatchById(batchId),
     batchLectureService.getPlayableLecturesForBatch(batchId),
+    lectureProgressService.getBatchProgress(user.id, batchId),
   ]);
 
   if (!batch) {
@@ -105,12 +112,16 @@ export default async function LearnBatchPage({
       chapters,
     ]),
   );
+  const progressByLecture = new Map(
+    progressRecords.map((progress) => [progress.lectureId, progress]),
+  );
 
   /* ------------------------------------------------------------------------ */
   /* Build Course Content                                                      */
   /* ------------------------------------------------------------------------ */
 
   const courseContent = {
+    batchId,
     title: batch.title,
     thumbnail: batch.thumbnail,
     previewVideo: batch.previewVideo,
@@ -139,6 +150,18 @@ export default async function LearnBatchPage({
               classNotesPdfUrl: lecture.classNotesPdfUrl,
               dppPdfUrl: lecture.dppPdfUrl,
               recordingUrl: lecture.recordingUrl,
+              hasBunnyVideo: Boolean(lecture.bunnyVideoId),
+              progress: (() => {
+                const progress = progressByLecture.get(lecture.id);
+                return progress
+                  ? {
+                      duration: progress.duration,
+                      lastWatchedPosition: progress.lastWatchedPosition,
+                      isCompleted: progress.isCompleted,
+                      lastUpdatedAt: progress.lastUpdatedAt.toISOString(),
+                    }
+                  : null;
+              })(),
             })),
           };
         }),

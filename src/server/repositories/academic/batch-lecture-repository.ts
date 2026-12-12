@@ -22,10 +22,10 @@ import {
   eq,
   exists,
   isNotNull,
-  ne,
   notExists,
   notInArray,
   or,
+  sql,
 } from "drizzle-orm";
 
 export type BatchLecture = typeof batchLectures.$inferSelect;
@@ -90,11 +90,14 @@ export class BatchLectureRepository {
       .select({ id: liveSessions.id })
       .from(liveSessions)
       .where(
-        eq(liveSessions.lectureId, lecture.id),
+        and(
+          eq(liveSessions.batchId, batchId),
+          eq(liveSessions.lectureId, lecture.id),
+        ),
       );
 
-    const publishedRecordingForLecture = executor
-      .select({ id: lectureRecordings.id })
+    const publishedBunnyVideoForLecture = executor
+      .select({ bunnyVideoId: lectureRecordings.bunnyVideoId })
       .from(lectureRecordings)
       .innerJoin(
         liveSessions,
@@ -108,11 +111,17 @@ export class BatchLectureRepository {
           isNotNull(lectureRecordings.bunnyVideoId),
           isNotNull(lectureRecordings.publishedAt),
         ),
-      );
+      )
+      .orderBy(
+        desc(lectureRecordings.publishedAt),
+        desc(lectureRecordings.createdAt),
+      )
+      .limit(1);
 
     return executor
       .select({
         lecture,
+        bunnyVideoId: sql<string | null>`(${publishedBunnyVideoForLecture})`,
         teacher: {
           id: teacherProfiles.id,
           name: user.name,
@@ -128,15 +137,50 @@ export class BatchLectureRepository {
           eq(batchLectures.batchId, batchId),
           or(
             notExists(liveSessionForLecture),
-            and(
-              exists(publishedRecordingForLecture),
-              isNotNull(lecture.recordingUrl),
-              ne(lecture.recordingUrl, ""),
-            ),
+            exists(publishedBunnyVideoForLecture),
           ),
         ),
       )
       .orderBy(asc(lecture.createdAt));
+  }
+
+  async findPublishedBunnyVideoForLesson(
+    batchId: string,
+    lectureId: string,
+    executor: DbExecutor = db,
+  ): Promise<string | null> {
+    const [recording] = await executor
+      .select({
+        bunnyVideoId: lectureRecordings.bunnyVideoId,
+      })
+      .from(batchLectures)
+      .innerJoin(
+        liveSessions,
+        and(
+          eq(liveSessions.batchId, batchLectures.batchId),
+          eq(liveSessions.lectureId, batchLectures.lectureId),
+        ),
+      )
+      .innerJoin(
+        lectureRecordings,
+        eq(lectureRecordings.liveSessionId, liveSessions.id),
+      )
+      .where(
+        and(
+          eq(batchLectures.batchId, batchId),
+          eq(batchLectures.lectureId, lectureId),
+          eq(lectureRecordings.status, "PUBLISHED"),
+          isNotNull(lectureRecordings.bunnyVideoId),
+          isNotNull(lectureRecordings.publishedAt),
+        ),
+      )
+      .orderBy(
+        desc(lectureRecordings.publishedAt),
+        desc(lectureRecordings.createdAt),
+      )
+      .limit(1);
+
+    return recording?.bunnyVideoId ?? null;
   }
 
   async findScheduleOptionsByBatchId(

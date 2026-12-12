@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -12,6 +12,20 @@ import {
   Play,
   Video,
 } from "lucide-react";
+import BunnyPlayer, {
+  type BunnyPlayerEventData,
+  type BunnyPlayerHandle,
+  type BunnyPlayerState,
+} from "@/components/video/bunny-player";
+import { Button } from "@/components/ui/button";
+import { useBunnyLessonEmbed } from "@/hooks/video/use-bunny-playback";
+import { useSaveLectureProgress } from "@/hooks/video/use-lecture-progress";
+import type { BunnyEmbedAuthorization } from "@/types/bunny-playback";
+import {
+  getResumePosition,
+  type LectureProgressSnapshot,
+  type SaveLectureProgressInput,
+} from "@/types/lecture-progress";
 
 type Lecture = {
   id: string;
@@ -21,6 +35,8 @@ type Lecture = {
   classNotesPdfUrl: string | null;
   dppPdfUrl: string | null;
   recordingUrl: string | null;
+  hasBunnyVideo: boolean;
+  progress: LectureProgressSnapshot | null;
 };
 
 type Chapter = {
@@ -36,6 +52,7 @@ type Subject = {
 };
 
 type CourseContent = {
+  batchId: string;
   title: string;
   thumbnail: string;
   previewVideo: string | null;
@@ -44,7 +61,11 @@ type CourseContent = {
 
 type SelectedLesson =
   | { type: "preview" }
-  | { type: "lecture"; lecture: Lecture }
+  | {
+      type: "lecture";
+      lecture: Lecture;
+      authorization: BunnyEmbedAuthorization | null;
+    }
   | null;
 
 export default function LearningPlayer({
@@ -52,6 +73,23 @@ export default function LearningPlayer({
 }: {
   course: CourseContent;
 }) {
+  const embedMutation = useBunnyLessonEmbed();
+  const progressMutation = useSaveLectureProgress();
+  const bunnyPlayerRef = useRef<BunnyPlayerHandle>(null);
+  const selectionRequestRef = useRef(0);
+  const playerStateRef = useRef<BunnyPlayerState | null>(null);
+  const pendingProgressRef = useRef(
+    new Map<string, SaveLectureProgressInput>(),
+  );
+  const savingProgressRef = useRef(false);
+  const activeProgressAttemptsRef = useRef<Set<string> | null>(null);
+  const lastProgressAttemptRef = useRef(new Map<string, number>());
+  const [isAuthorizing, setIsAuthorizing] = useState(false);
+  const [progressSaveError, setProgressSaveError] = useState(false);
+  const [authorizationError, setAuthorizationError] = useState<string | null>(
+    null,
+  );
+
   const firstLecture = useMemo(
     () =>
       course.subjects
@@ -89,6 +127,7 @@ export default function LearningPlayer({
         return {
           type: "lecture",
           lecture: firstLecture,
+          authorization: null,
         };
       }
 
@@ -111,11 +150,170 @@ export default function LearningPlayer({
       ? course.previewVideo
       : selectedLecture?.recordingUrl ?? null;
 
+  const embedAuthorization =
+    selectedLesson?.type === "lecture"
+      ? selectedLesson.authorization
+      : null;
+
   const playerTitle =
     selectedLesson?.type === "preview"
       ? "Introduction"
       : selectedLecture?.title ??
         "Select a lecture to start learning";
+
+  function enqueueProgress(input: SaveLectureProgressInput) {
+    const key = `${input.batchId}:${input.lectureId}`;
+    pendingProgressRef.current.set(key, input);
+    activeProgressAttemptsRef.current?.delete(key);
+    if (savingProgressRef.current) return;
+
+    savingProgressRef.current = true;
+    void (async () => {
+      const attempted = new Set<string>();
+      activeProgressAttemptsRef.current = attempted;
+      try {
+        while (true) {
+          const nextEntry = [...pendingProgressRef.current.entries()].find(
+            ([pendingKey]) => !attempted.has(pendingKey),
+          );
+          if (!nextEntry) break;
+
+          const [pendingKey, nextProgress] = nextEntry;
+          pendingProgressRef.current.delete(pendingKey);
+          attempted.add(pendingKey);
+
+          try {
+            await progressMutation.mutateAsync(nextProgress);
+            if (pendingProgressRef.current.size === 0) {
+              setProgressSaveError(false);
+            }
+          } catch {
+            setProgressSaveError(true);
+            pendingProgressRef.current.set(
+              pendingKey,
+              pendingProgressRef.current.get(pendingKey) ?? nextProgress,
+            );
+          }
+        }
+      } finally {
+        activeProgressAttemptsRef.current = null;
+        savingProgressRef.current = false;
+      }
+    })();
+  }
+
+  function recordProgress(
+    lecture: Lecture,
+    currentTime: number,
+    duration: number,
+    isCompleted: boolean,
+  ) {
+    if (
+      !Number.isFinite(currentTime) ||
+      !Number.isFinite(duration) ||
+      duration <= 0
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    lastProgressAttemptRef.current.set(lecture.id, now);
+    enqueueProgress({
+      batchId: course.batchId,
+      lectureId: lecture.id,
+      currentPosition: isCompleted
+        ? duration
+        : Math.min(Math.max(currentTime, 0), duration),
+      duration,
+      isCompleted,
+    });
+  }
+
+  function handlePlayerEvent(
+    lecture: Lecture,
+    event: BunnyPlayerEventData,
+  ) {
+    playerStateRef.current = event.state;
+
+    if (event.event === "timeupdate") {
+      const lastAttempt =
+        lastProgressAttemptRef.current.get(lecture.id) ?? 0;
+      if (Date.now() - lastAttempt < 15_000) return;
+    } else if (event.event !== "pause" && event.event !== "ended") {
+      return;
+    }
+
+    const { currentTime, duration } = event.state;
+    if (event.event === "ended" && duration !== null) {
+      recordProgress(lecture, duration, duration, true);
+      return;
+    }
+
+    if (currentTime !== null && duration !== null) {
+      recordProgress(lecture, currentTime, duration, false);
+      return;
+    }
+
+    if (
+      event.event === "pause" &&
+      bunnyPlayerRef.current?.supports("method", "getCurrentTime")
+    ) {
+      bunnyPlayerRef.current?.getCurrentTime((position) => {
+        const latestState = playerStateRef.current;
+        if (latestState?.duration !== null && latestState?.duration !== undefined) {
+          recordProgress(
+            lecture,
+            position,
+            latestState.duration,
+            false,
+          );
+        }
+      });
+    }
+  }
+
+  function handlePlaybackStateChange(state: BunnyPlayerState) {
+    playerStateRef.current = state;
+  }
+
+  async function selectLecture(lecture: Lecture) {
+    const requestId = ++selectionRequestRef.current;
+    setSelectedLesson({ type: "lecture", lecture, authorization: null });
+    setAuthorizationError(null);
+    setIsAuthorizing(lecture.hasBunnyVideo);
+
+    if (!lecture.hasBunnyVideo) return;
+
+    try {
+      const authorization = await embedMutation.mutateAsync({
+        batchId: course.batchId,
+        lectureId: lecture.id,
+      });
+
+      if (requestId === selectionRequestRef.current) {
+        setSelectedLesson({ type: "lecture", lecture, authorization });
+      }
+    } catch (error: unknown) {
+      if (requestId === selectionRequestRef.current) {
+        setAuthorizationError(
+          error instanceof Error
+            ? error.message
+            : "Unable to authorize this lesson's video.",
+        );
+      }
+    } finally {
+      if (requestId === selectionRequestRef.current) {
+        setIsAuthorizing(false);
+      }
+    }
+  }
+
+  function selectPreview() {
+    selectionRequestRef.current += 1;
+    setIsAuthorizing(false);
+    setAuthorizationError(null);
+    setSelectedLesson({ type: "preview" });
+  }
 
   function selectSubject(subject: Subject) {
     setSelectedSubjectId(subject.id);
@@ -136,22 +334,15 @@ export default function LearningPlayer({
     setExpandedChapterId(nextChapter?.id ?? "");
 
     if (nextLecture) {
-      setSelectedLesson({
-        type: "lecture",
-        lecture: nextLecture,
-      });
+      void selectLecture(nextLecture);
     } else if (course.previewVideo) {
-      setSelectedLesson({ type: "preview" });
+      selectPreview();
     } else {
+      selectionRequestRef.current += 1;
+      setIsAuthorizing(false);
+      setAuthorizationError(null);
       setSelectedLesson(null);
     }
-  }
-
-  function selectLecture(lecture: Lecture) {
-    setSelectedLesson({
-      type: "lecture",
-      lecture,
-    });
   }
 
   return (
@@ -239,7 +430,7 @@ export default function LearningPlayer({
             <section className="border-b">
               <button
                 type="button"
-                onClick={() => setSelectedLesson({ type: "preview" })}
+                onClick={selectPreview}
                 aria-pressed={selectedLesson?.type === "preview"}
                 className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${
                   selectedLesson?.type === "preview"
@@ -320,9 +511,7 @@ export default function LearningPlayer({
                                   <button
                                     key={lecture.id}
                                     type="button"
-                                    onClick={() =>
-                                      selectLecture(lecture)
-                                    }
+                                    onClick={() => void selectLecture(lecture)}
                                     className={`relative flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors ${
                                       isSelected
                                         ? "bg-primary/10 text-primary"
@@ -391,7 +580,46 @@ export default function LearningPlayer({
 {/* Recording / Video Player */}
 <div className="w-full min-w-0">
   <div className="relative mx-auto aspect-video w-full max-w-[1100px] max-h-[619px] overflow-hidden rounded-xl bg-black shadow-sm">
-    {videoUrl ? (
+    {selectedLecture?.hasBunnyVideo && embedAuthorization ? (
+      <BunnyPlayer
+        key={selectedLecture.id}
+        ref={bunnyPlayerRef}
+        authorization={embedAuthorization}
+        initialPosition={getResumePosition(selectedLecture.progress)}
+        title={selectedLecture.title}
+        onPlaybackStateChange={handlePlaybackStateChange}
+        onPlayerEvent={(event) => handlePlayerEvent(selectedLecture, event)}
+        onRetry={() => void selectLecture(selectedLecture)}
+      />
+    ) : selectedLecture?.hasBunnyVideo ? (
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
+        {isAuthorizing ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            Authorizing secure playback...
+          </p>
+        ) : authorizationError ? (
+          <>
+            <p className="text-sm text-destructive" role="alert">
+              {authorizationError}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void selectLecture(selectedLecture)}
+            >
+              Retry playback
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="outline"
+            onClick={() => void selectLecture(selectedLecture)}
+          >
+            Load secure video
+          </Button>
+        )}
+      </div>
+    ) : videoUrl ? (
       <video
         key={videoUrl}
         className="absolute inset-0 h-full w-full object-contain"
@@ -437,6 +665,12 @@ export default function LearningPlayer({
                   </h3>
                 </div>
               </div>
+            )}
+
+            {progressSaveError && (
+              <p className="text-xs text-muted-foreground" role="status">
+                Progress could not be saved yet. Playback will continue and retry.
+              </p>
             )}
 
             {/* Overview Only */}

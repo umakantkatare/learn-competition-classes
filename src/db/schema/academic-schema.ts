@@ -5,6 +5,7 @@ import {
   boolean,
   timestamp,
   integer,
+  real,
   decimal,
   primaryKey,
   foreignKey,
@@ -646,6 +647,41 @@ export const enrollment = pgTable(
       sql`
         ${t.expiresAt} IS NULL
         OR ${t.expiresAt} > ${t.enrolledAt}
+      `,
+    ),
+  ],
+);
+
+export const lectureProgress = pgTable(
+  "lecture_progress",
+  {
+    studentId: text("student_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    batchId: text("batch_id").notNull(),
+    lectureId: text("lecture_id").notNull(),
+    duration: real("duration").notNull(),
+    lastWatchedPosition: real("last_watched_position").default(0).notNull(),
+    isCompleted: boolean("is_completed").default(false).notNull(),
+    lastUpdatedAt: timestamp("last_updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.studentId, table.batchId, table.lectureId],
+    }),
+    foreignKey({
+      columns: [table.batchId, table.lectureId],
+      foreignColumns: [batchLectures.batchId, batchLectures.lectureId],
+      name: "lecture_progress_batch_lecture_fk",
+    }).onDelete("cascade"),
+    check(
+      "lecture_progress_positions_valid",
+      sql`
+        ${table.duration} > 0
+        AND ${table.lastWatchedPosition} >= 0
+        AND ${table.lastWatchedPosition} <= ${table.duration}
       `,
     ),
   ],

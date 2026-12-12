@@ -16,6 +16,7 @@ import {
   orders,
   payments,
   enrollment,
+  lectureProgress,
 } from "../schema/academic-schema";
 import { user } from "../schema/auth-schema";
 
@@ -38,6 +39,7 @@ export const academicRelations = defineRelations(
     orders,
     payments,
     enrollment,
+    lectureProgress,
   },
   (r) => ({
     // USER
@@ -114,6 +116,11 @@ export const academicRelations = defineRelations(
       user: r.one.user({
         from: r.studentProfiles.userId,
         to: r.user.id,
+      }),
+
+      lectureProgress: r.many.lectureProgress({
+        from: r.studentProfiles.userId,
+        to: r.lectureProgress.studentId,
       }),
     },
 
@@ -297,6 +304,11 @@ export const academicRelations = defineRelations(
         from: r.lecture.id,
         to: r.batchLectures.lectureId,
       }),
+
+      progress: r.many.lectureProgress({
+        from: r.lecture.id.through(r.batchLectures.lectureId),
+        to: r.lectureProgress.lectureId.through(r.batchLectures.lectureId),
+      }),
     },
 
     // ORDERS
@@ -350,6 +362,18 @@ export const academicRelations = defineRelations(
       order: r.one.orders({
         from: r.enrollment.orderId,
         to: r.orders.id,
+      }),
+    },
+
+    lectureProgress: {
+      student: r.one.user({
+        from: r.lectureProgress.studentId,
+        to: r.user.id,
+      }),
+
+      batchLecture: r.one.batchLectures({
+        from: [r.lectureProgress.batchId, r.lectureProgress.lectureId],
+        to: [r.batchLectures.batchId, r.batchLectures.lectureId],
       }),
     },
   }),

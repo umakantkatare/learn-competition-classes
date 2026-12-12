@@ -22,6 +22,16 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 Set `ZOOM_PASSCODE_ENCRYPTION_KEY` in `.env.local` to the existing 32-byte encryption key encoded as exactly 64 hexadecimal characters. Keep the same key used for previously encrypted Zoom passcodes; replacing it without migrating stored passcodes will make them unreadable.
 
+## Bunny Stream embed authorization
+
+Set `BUNNY_STREAM_LIBRARY_ID` and `BUNNY_STREAM_TOKEN_KEY` on the server. `BUNNY_STREAM_TOKEN_KEY` is the Stream embed token-authentication key; it is not the Bunny API key. Keep both it and `BUNNY_STREAM_API_KEY` server-side. The app issues short-lived embed tokens only after checking the student's enrollment and the lesson's published Bunny recording.
+
+Configure allowed embed domains in the Bunny Stream library settings. Keep production restrictions limited to production hostnames. For local development, use a separate development library and token-authentication key, and allowlist `localhost` or `127.0.0.1` there if Bunny accepts the hostname. If those local hostnames are not accepted, use an HTTPS development tunnel and allowlist its exact hostname. Do not disable domain restrictions or use production credentials as a localhost workaround.
+
+## Student lecture playback progress
+
+Student progress is stored per student, batch, and lecture in `lecture_progress`. The learning page resumes incomplete Bunny videos from their last saved position; updates are saved periodically and on pause or completion. Apply `drizzle/0002_lecture_progress.sql` to the database before deploying this feature.
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
 ## Learn More
