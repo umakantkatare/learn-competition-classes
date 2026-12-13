@@ -1,22 +1,47 @@
 import { Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 
+function normalizeError(error: unknown): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+
+  return new Error(
+    typeof error === "string" ? error : "An unknown database error occurred",
+    { cause: error },
+  );
+}
+
 function createDatabase() {
-  const connectionString = process.env.DATABASE_URL;
+  const isProduction = process.env.VERCEL_ENV === "production";
+
+  const connectionString = isProduction
+    ? process.env.DATABASE_URL
+    : process.env.DATABASE_URL_DEV;
 
   if (!connectionString) {
-    throw new Error("DATABASE_URL is not configured");
+    throw new Error(
+      isProduction
+        ? "DATABASE_URL (Production) is not configured"
+        : "DATABASE_URL_DEV (Development) is not configured",
+    );
   }
 
   const pool = new Pool({
     connectionString,
-    max: 10,
+    max: 5,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });
 
-  pool.on("error", (err:any) => {
-    console.error("[DB POOL ERROR]", err);
+  pool.on("error", (error: Error) => {
+    const err = normalizeError(error);
+
+    console.error("[DB POOL ERROR]", {
+      name: err.name,
+      message: err.message,
+      cause: err.cause,
+    });
   });
 
   if (process.env.NODE_ENV === "development") {
@@ -26,7 +51,7 @@ function createDatabase() {
         idle: pool.idleCount,
         waiting: pool.waitingCount,
       });
-    }, 5000);
+    }, 5_000);
 
     interval.unref();
   }

@@ -16,7 +16,7 @@ import { StudentJoinLiveClass } from "./student-join-live-class";
 
 export type LiveClassListFilters = {
   search?: string;
-  status?: "all" | "upcoming" | "live" | "completed" | "cancelled";
+  status?: "all" | "upcoming" | "live";
   batchId?: string;
 };
 
@@ -92,16 +92,19 @@ export function LiveClassList({ filters, hideScheduleTrigger = false }: LiveClas
     if (filters?.status && filters.status !== "all") {
       const statusMatches =
         (filters.status === "upcoming" && liveClass.status === "CREATED") ||
-        (filters.status === "live" && liveClass.status === "LIVE") ||
-        (filters.status === "completed" && liveClass.status === "ENDED") ||
-        (filters.status === "cancelled" && liveClass.status === "CANCELLED");
+        (filters.status === "live" && liveClass.status === "LIVE");
       if (!statusMatches) return false;
     }
 
     if (normalizedSearch) {
       const searchable = [
         liveClass.id,
+        liveClass.batchName,
         liveClass.batchId,
+        liveClass.subjectName,
+        liveClass.chapterTitle,
+        liveClass.lectureTitle,
+        liveClass.teacherName,
         liveClass.lectureId,
         liveClass.provider,
         liveClass.status,

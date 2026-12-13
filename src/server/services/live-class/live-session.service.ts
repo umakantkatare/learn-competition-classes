@@ -637,21 +637,21 @@ export class LiveSessionService {
     let sessions: LiveSessionDetails[];
 
     if (actor.role === "admin" || actor.role === "manager") {
-      sessions = await this.repository.findAllDetails();
+      sessions = await this.repository.findListedDetails({ kind: "all" });
     } else if (actor.role === "teacher") {
       const teacher = await teacherRepository.findByUserId(actor.id);
       if (!teacher) {
         throw new AppError("Teacher profile not found.", 404, "TEACHER_PROFILE_NOT_FOUND");
       }
-      const assignedSessions = await this.repository.findForTeacher(teacher.id);
-      sessions = await this.repository.findDetailsByIds(
-        assignedSessions.map((session) => session.id),
-      );
+      sessions = await this.repository.findListedDetails({
+        kind: "teacher",
+        teacherProfileId: teacher.id,
+      });
     } else if (actor.role === "student") {
-      const enrolledSessions = await this.repository.findForStudent(actor.id);
-      sessions = await this.repository.findDetailsByIds(
-        enrolledSessions.map((session) => session.id),
-      );
+      sessions = await this.repository.findListedDetails({
+        kind: "student",
+        userId: actor.id,
+      });
     } else {
       throw new AppError("You are not authorized to view live classes.", 403, "FORBIDDEN");
     }

@@ -15,7 +15,9 @@ const statusStyles: Record<Status, "default" | "secondary" | "outline" | "destru
 export function LiveClassStatus({ status }: { status: Status }) {
   return (
     <Badge variant={statusStyles[status]} aria-label={`Status: ${status}`}>
-      {status.charAt(0) + status.slice(1).toLowerCase()}
+      {status === "CREATED"
+        ? "Upcoming"
+        : status.charAt(0) + status.slice(1).toLowerCase()}
     </Badge>
   );
 }

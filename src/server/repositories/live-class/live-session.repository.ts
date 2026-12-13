@@ -19,6 +19,7 @@ import {
   and,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNull,
@@ -44,6 +45,12 @@ export type LiveSessionDetails = LiveSession & {
   teacherProfileId: string | null;
   teacherUserId: string | null;
 };
+export type LiveClassListScope =
+  | { kind: "all" }
+  | { kind: "teacher"; teacherProfileId: string }
+  | { kind: "student"; userId: string };
+
+export const LISTED_LIVE_SESSION_STATUSES = ["CREATED", "LIVE"] as const;
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type DbExecutor = typeof db | DbTransaction;
@@ -337,6 +344,91 @@ export class LiveSessionRepository {
       .leftJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
       .leftJoin(user, eq(teacherProfiles.userId, user.id))
       .where(inArray(liveSessions.id, ids))
+      .orderBy(desc(liveSessions.scheduledAt));
+
+    return this.mapDetails(rows);
+  }
+
+  async findListedDetails(
+    scope: LiveClassListScope,
+    executor: DbExecutor = db,
+  ): Promise<LiveSessionDetails[]> {
+    const teacherAssignment =
+      scope.kind === "teacher"
+        ? exists(
+            executor
+              .select({ teacherId: batchSubjectTeachers.teacherId })
+              .from(batchSubjectTeachers)
+              .innerJoin(
+                lecture,
+                eq(lecture.id, liveSessions.lectureId),
+              )
+              .where(
+                and(
+                  eq(batchSubjectTeachers.batchId, liveSessions.batchId),
+                  eq(batchSubjectTeachers.subjectId, lecture.subjectId),
+                  eq(batchSubjectTeachers.teacherId, lecture.teacherId),
+                  eq(
+                    batchSubjectTeachers.teacherId,
+                    scope.teacherProfileId,
+                  ),
+                  eq(batchSubjectTeachers.isActive, true),
+                ),
+              ),
+          )
+        : undefined;
+
+    const activeStudentEnrollment =
+      scope.kind === "student"
+        ? exists(
+            executor
+              .select({ enrollmentId: enrollment.id })
+              .from(enrollment)
+              .where(
+                and(
+                  eq(enrollment.batchId, liveSessions.batchId),
+                  eq(enrollment.userId, scope.userId),
+                  eq(enrollment.status, "ACTIVE"),
+                  or(
+                    isNull(enrollment.expiresAt),
+                    gt(enrollment.expiresAt, new Date()),
+                  ),
+                ),
+              ),
+          )
+        : undefined;
+
+    const rows = await executor
+      .select({
+        session: liveSessions,
+        batchName: batch.title,
+        subjectName: subject.name,
+        chapterTitle: chapter.title,
+        lectureTitle: lecture.title,
+        teacherName: user.name,
+        teacherProfileId: teacherProfiles.id,
+        teacherUserId: user.id,
+      })
+      .from(liveSessions)
+      .leftJoin(batch, eq(liveSessions.batchId, batch.id))
+      .leftJoin(lecture, eq(liveSessions.lectureId, lecture.id))
+      .leftJoin(subject, eq(lecture.subjectId, subject.id))
+      .leftJoin(
+        chapter,
+        and(
+          eq(lecture.chapterId, chapter.id),
+          eq(lecture.subjectId, chapter.subjectId),
+        ),
+      )
+      .leftJoin(teacherProfiles, eq(lecture.teacherId, teacherProfiles.id))
+      .leftJoin(user, eq(teacherProfiles.userId, user.id))
+      .where(
+        and(
+          inArray(liveSessions.status, LISTED_LIVE_SESSION_STATUSES),
+          teacherAssignment,
+          activeStudentEnrollment,
+        ),
+      )
       .orderBy(desc(liveSessions.scheduledAt));
 
     return this.mapDetails(rows);

@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { LiveClassList } from "@/components/live-class/live-class-list";
 import { ScheduleLiveClassForm } from "@/components/live-class/schedule-live-class-form";
 
-type StatusFilter = "all" | "upcoming" | "live" | "completed" | "cancelled";
+type StatusFilter = "all" | "upcoming" | "live";
 
 export default function LiveClassPage() {
   const [search, setSearch] = useState("");
@@ -63,8 +63,6 @@ export default function LiveClassPage() {
             <option value="all">All statuses</option>
             <option value="upcoming">Upcoming</option>
             <option value="live">Live</option>
-            <option value="completed">Completed</option>
-            <option value="cancelled">Cancelled</option>
           </select>
         </label>
 
