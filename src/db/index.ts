@@ -13,19 +13,13 @@ function normalizeError(error: unknown): Error {
 }
 
 function createDatabase() {
-  const isProduction = process.env.VERCEL_ENV === "production";
-
-  const connectionString = isProduction
-    ? process.env.DATABASE_URL
-    : process.env.DATABASE_URL_DEV;
+  const connectionString = process.env.DATABASE_URL;
 
   if (!connectionString) {
-    throw new Error(
-      isProduction
-        ? "DATABASE_URL (Production) is not configured"
-        : "DATABASE_URL_DEV (Development) is not configured",
-    );
+    throw new Error("DATABASE_URL is not configured");
   }
+
+  const isDevelopment = process.env.NODE_ENV === "development";
 
   const pool = new Pool({
     connectionString,
@@ -44,21 +38,21 @@ function createDatabase() {
     });
   });
 
-  if (process.env.NODE_ENV === "development") {
+  if (isDevelopment) {
     const interval = setInterval(() => {
       console.log("[DB POOL STATS]", {
         total: pool.totalCount,
         idle: pool.idleCount,
         waiting: pool.waitingCount,
       });
-    }, 5_000);
+    }, 30_000);
 
     interval.unref();
   }
 
   const db = drizzle({
     client: pool,
-    logger: process.env.NODE_ENV === "development",
+    logger: isDevelopment,
   });
 
   return { db, pool };
