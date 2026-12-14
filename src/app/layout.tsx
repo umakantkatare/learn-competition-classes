@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Analytics } from '@vercel/analytics/next';
-import { SpeedInsights } from "@vercel/speed-insights/next"
+// import { SpeedInsights } from "@vercel/speed-insights/next"
 import { Geist_Mono, Inter, Poppins, Roboto, Geist } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
@@ -53,7 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Toaster position="top-right" richColors />
           <TooltipProvider>{children}</TooltipProvider>
            <Analytics />
-           <SpeedInsights />
+           {/* <SpeedInsights /> */}
         </QueryProvider>
       </body>
     </html>
