@@ -16,8 +16,8 @@ import {
 
 import Image from "next/image";
 
-import { useGetBatchBySlug } from "@/hooks/academic/use-batches";
 import { useCheckValidAccess } from "@/hooks/academic/use-enrollment";
+import type { BatchDetailData } from "@/hooks/academic/use-batches";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +33,7 @@ import RazorpayCheckoutButton from "../payments/checkout-button";
 // Types
 // ---------------------------------------------
 
-type Batch = NonNullable<ReturnType<typeof useGetBatchBySlug>["data"]>;
+type Batch = BatchDetailData;
 
 interface BatchDetailsProps {
   batch: Batch;

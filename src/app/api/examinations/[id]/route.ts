@@ -4,6 +4,7 @@ import { ExaminationService } from "@/server/services/academic/examination-servi
 import { updateExaminationSchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { handleApiError } from "@/helper/errors/handle-api-error";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 
 const examinationService = new ExaminationService();
 const uuidSchema = z.string().trim().uuid("Invalid examination ID.");
@@ -69,6 +70,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       id,
       validatedData,
     );
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {
@@ -103,6 +105,7 @@ export async function DELETE(_req: NextRequest, { params }: RouteContext) {
     const id = uuidSchema.parse((await params).id);
     const deactivatedExamination =
       await examinationService.deactivateExamination(id);
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

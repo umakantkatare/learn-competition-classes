@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchService } from "@/server/services/academic/batch-service";
@@ -60,15 +61,14 @@ function revalidateBatchPaths(
   id: string,
   slugs: (string | undefined)[] = [],
 ) {
-  revalidatePath("/");
-  revalidatePath("/batches");
+  revalidatePublicSeoRoutes();
   revalidatePath("/admin/batches");
   revalidatePath(`/admin/batches/${id}`);
   revalidatePath("/manager/batches");
   revalidatePath(`/manager/batches/${id}`);
 
   for (const slug of new Set(slugs.filter(Boolean))) {
-    revalidatePath(`/batch/${slug}`);
+    revalidatePath(`/batches/${slug}`);
   }
 }
 

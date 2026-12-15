@@ -1,0 +1,34 @@
+# LCC Institute
+
+> LCC Institute (Learn Competition Classes) is an educational institute in Bhind, Madhya Pradesh, India, focused on competitive examination preparation.
+
+## Official website
+
+- https://www.lccinstitute.com/
+
+## Organization
+
+- Name: LCC Institute (Learn Competition Classes)
+- Location: Parshuram Nagar, Bhind, Madhya Pradesh, India
+- Phone: +91 9009401613
+- Email: support@lccinstitute.com
+- Working hours: Monday to Saturday, 9:00 AM–6:00 PM
+
+## Public pages
+
+- Homepage: https://www.lccinstitute.com/
+- About LCC Institute: https://www.lccinstitute.com/about
+- Contact: https://www.lccinstitute.com/contact
+- Courses and published batches: https://www.lccinstitute.com/batches
+- Exam-category batches: https://www.lccinstitute.com/batches/category/{slug}
+- Individual published batch: https://www.lccinstitute.com/batches/{slug}
+
+## Public information
+
+- The homepage describes bilingual classes in Hindi and English, structured study plans, regular tests, and personal guidance.
+- Course pages show details for batches currently published by the institute.
+- Category and batch URLs are available only for active public content.
+
+## Sitemap
+
+- https://www.lccinstitute.com/sitemap.xml

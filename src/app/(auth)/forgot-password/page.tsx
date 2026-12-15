@@ -5,3 +5,6 @@ const ForgotPasswordPage = () => {
 };
 
 export default ForgotPasswordPage;
+import { createNoIndexMetadata } from "@/lib/seo";
+
+export const metadata = createNoIndexMetadata("Forgot Password");

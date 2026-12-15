@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { ExaminationService } from "@/server/services/academic/examination-service";
 import {
@@ -17,7 +18,7 @@ const examinationService = new ExaminationService();
 const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
 function revalidateExaminationPaths(id?: string, categoryId?: string) {
-  revalidatePath("/");
+  revalidatePublicSeoRoutes();
   revalidatePath("/admin/examinations");
   revalidatePath("/manager/examinations");
 

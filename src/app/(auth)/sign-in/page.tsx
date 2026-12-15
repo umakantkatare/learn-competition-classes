@@ -1,5 +1,8 @@
 import { SigninForm } from "@/components/auth/signin-form";
 import { Poppins } from "next/font/google";
+import { createNoIndexMetadata } from "@/lib/seo";
+
+export const metadata = createNoIndexMetadata("Sign In");
 
 const poppins = Poppins({
   subsets: ["latin"],

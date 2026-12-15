@@ -15,11 +15,11 @@ import {
 } from "@/components/ui/navigation-menu";
 
 import NavbarDropdown from "./navbar-dropdowm";
+import { useGetExamCategories } from "@/hooks/academic/use-exam-categories";
 
 const navLinks = [
   { label: "Home", href: "/" },
   { label: "Courses", href: "/batches", dropdown: true },
-  // { label: "Live Classes", href: "/live-classes" },
   { label: "About", href: "/about" },
   { label: "Contact", href: "/contact" },
 ] as const;
@@ -33,6 +33,7 @@ export default function NavbarLinks({
 }: NavbarLinksProps) {
   const pathname = usePathname();
   const [coursesOpen, setCoursesOpen] = useState(false);
+  const { data: courseCategories = [] } = useGetExamCategories(true);
 
   const isActiveRoute = (href: string) => {
     if (href === "/") return pathname === "/";
@@ -166,10 +167,10 @@ export default function NavbarLinks({
                       <div className="ml-3 mt-1 border-l border-border pl-3">
                         {[
                           { label: "All Courses", href: "/batches" },
-                          { label: "SSC", href: "/courses/ssc" },
-                          { label: "Banking", href: "/courses/banking" },
-                          { label: "Railway", href: "/courses/railway" },
-                          { label: "MP Police", href: "/courses/mp-police" },
+                          ...courseCategories.map((category) => ({
+                            label: `${category.name} Courses`,
+                            href: `/batches/category/${category.slug}`,
+                          })),
                         ].map((course) => {
                           const active = isActiveRoute(course.href);
 

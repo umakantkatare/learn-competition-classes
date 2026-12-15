@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { getCurrentUser, requireAdminOrManager } from "@/lib/authorize";
 import { ROLES } from "@/lib/permissions";
@@ -23,6 +24,7 @@ const teacherRepository = new TeacherRepository();
 const uuidSchema = z.string().trim().uuid("Invalid ID format.");
 
 function revalidateBatchPaths(batchId: string) {
+  revalidatePublicSeoRoutes();
   revalidatePath("/admin/batches");
   revalidatePath(`/admin/batches/${batchId}`);
   revalidatePath("/manager/batches");

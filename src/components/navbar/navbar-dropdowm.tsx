@@ -12,7 +12,7 @@ import {
 import { useGetExamCategories } from "@/hooks/academic/use-exam-categories";
 
 interface NavbarDropdownProps {
-  type: "courses" | "test-series";
+  type: "courses";
 }
 
 const dropdownConfig = {
@@ -21,12 +21,6 @@ const dropdownConfig = {
     categoryPath: "/batches/category",
     allTitle: "All Courses",
     suffix: "Courses",
-  },
-  "test-series": {
-    basePath: "/test-series",
-    categoryPath: "/test-series/category",
-    allTitle: "All Test Series",
-    suffix: "Test Series",
   },
 } as const;
 

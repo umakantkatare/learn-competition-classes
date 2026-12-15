@@ -1,4 +1,7 @@
 import { SignupForm } from "@/components/auth/signup-form";
+import { createNoIndexMetadata } from "@/lib/seo";
+
+export const metadata = createNoIndexMetadata("Create an Account");
 import { Poppins } from "next/font/google";
 
 const poppins = Poppins({

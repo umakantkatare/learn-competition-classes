@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { ExamCategoryService } from "@/server/services/academic/exam-category-service";
 import type { ExamCategory } from "@/server/repositories/academic/exam-category-repository";
@@ -26,7 +27,7 @@ export type ExamCategoryPayload = {
 };
 
 function revalidateExamCategoryPaths(id?: string) {
-  revalidatePath("/");
+  revalidatePublicSeoRoutes();
   revalidatePath("/admin/exam-categories");
   revalidatePath("/manager/exam-categories");
 
