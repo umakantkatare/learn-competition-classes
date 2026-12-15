@@ -10,20 +10,17 @@ import {
 } from "react-icons/fa6";
 
 export const supportLinks = [
-  { label: "Help Center" },
-  { label: "Contact Support" },
-  { label: "Privacy Policy" },
-  { label: "Terms & Conditions" },
-  { label: "Refund Policy" },
+  { label: "Email Support", href: "mailto:support@lccinstitute.com" },
+  { label: "Phone Support", href: "tel:+919009401613" },
+  { label: "Contact Us", href: "/contact" },
 ];
 
 export const quickLinks = [
   { label: "Home", href: "/" },
   { label: "Courses", href: "/batches" },
-  { label: "Live Classes", href: "/live-classes" },
-  { label: "Test Series", href: "/test-series" },
-  { label: "Study Material", href: "/study-material" },
   { label: "About Us", href: "/about" },
+  { label: "Contact Us", href: "/contact" },
+  { label: "Watch Demo", href: "/demo" },
 ];
 
 export const popularExams = [
@@ -45,7 +42,7 @@ export const contactDetails = [
   {
     label: "Phone",
     value: "+91 9009401613",
-    href: "tel:+9009401613",
+    href: "tel:+919009401613",
     icon: Phone,
   },
  

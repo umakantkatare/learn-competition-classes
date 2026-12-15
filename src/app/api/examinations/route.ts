@@ -4,6 +4,7 @@ import { ExaminationService } from "@/server/services/academic/examination-servi
 import { createExaminationSchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { handleApiError } from "@/helper/errors/handle-api-error";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 
 const examinationService = new ExaminationService();
 const uuidSchema = z.string().trim().uuid("Invalid category ID.");
@@ -75,6 +76,7 @@ export async function POST(req: NextRequest) {
 
     const newExamination =
       await examinationService.createExamination(validatedData);
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

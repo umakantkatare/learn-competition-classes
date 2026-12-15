@@ -1,4 +1,5 @@
 
+import Link from "next/link";
 import { supportLinks } from "@/data/footer.data";
 
 export function FooterSupport() {
@@ -16,17 +17,19 @@ export function FooterSupport() {
       <ul className="flex flex-col gap-2 sm:gap-3">
         {supportLinks.map((link) => (
           <li key={link.label}>
-            <span
+            <Link
+              href={link.href}
               className="
                 block w-fit max-w-full
-                cursor-default select-none
                 py-1 break-words
                 text-xs leading-5 text-white/65
+                transition-colors hover:text-brand-primary
+                focus-visible:outline-none focus-visible:text-brand-primary
                 sm:text-sm sm:leading-6
               "
             >
               {link.label}
-            </span>
+            </Link>
           </li>
         ))}
       </ul>

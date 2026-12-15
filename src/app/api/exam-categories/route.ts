@@ -3,6 +3,7 @@ import { ExamCategoryService } from "@/server/services/academic/exam-category-se
 import { createExamCategorySchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { handleApiError } from "@/helper/errors/handle-api-error";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 
 const examCategoryService = new ExamCategoryService();
 
@@ -61,6 +62,7 @@ export async function POST(req: NextRequest) {
     const validatedData = createExamCategorySchema.parse(body);
 
     const newCategory = await examCategoryService.createCategory(validatedData);
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

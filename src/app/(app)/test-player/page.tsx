@@ -1,3 +1,7 @@
+import { createNoIndexMetadata } from "@/lib/seo";
+
+export const metadata = createNoIndexMetadata("Bunny Stream Player Test");
+
 export default function TestPlayerPage() {
   return (
     <main className="mx-auto max-w-5xl p-6">

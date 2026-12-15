@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchService } from "@/server/services/academic/batch-service";
@@ -91,6 +92,7 @@ export async function POST(req: NextRequest) {
 
     revalidatePath("/admin/batches");
     revalidatePath("/manager/batches");
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

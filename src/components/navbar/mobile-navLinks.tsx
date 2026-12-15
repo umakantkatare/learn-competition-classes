@@ -11,19 +11,14 @@ interface MobileNavLinksProps {
 
 const navItems = [
   { label: "Home", href: "/" },
-  { label: "Courses", href: "/courses", dropdown: true },
-  { label: "Live Classes", href: "/live-classes" },
+  { label: "Courses", href: "/batches", dropdown: true },
   { label: "About", href: "/about" },
   { label: "Contact", href: "/contact" },
 ];
 
 const dropdownItems: Record<string, { label: string; href: string }[]> = {
-  "/courses": [
-    { label: "All Courses", href: "/courses" },
-    { label: "SSC", href: "/courses/ssc" },
-    { label: "Banking", href: "/courses/banking" },
-    { label: "Railway", href: "/courses/railway" },
-    { label: "MP Police", href: "/courses/mp-police" },
+  "/batches": [
+    { label: "All Courses", href: "/batches" },
   ],
 };
 

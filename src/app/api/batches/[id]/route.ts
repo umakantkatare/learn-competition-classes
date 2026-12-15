@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { z } from "zod";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { BatchService } from "@/server/services/academic/batch-service";
@@ -14,13 +15,14 @@ type RouteContext = {
 };
 
 function revalidateBatchPaths(id: string, slug?: string) {
+  revalidatePublicSeoRoutes();
   revalidatePath("/admin/batches");
   revalidatePath(`/admin/batches/${id}`);
   revalidatePath("/manager/batches");
   revalidatePath(`/manager/batches/${id}`);
 
   if (slug) {
-    revalidatePath(`/batch/${slug}`);
+    revalidatePath(`/batches/${slug}`);
   }
 }
 
@@ -95,7 +97,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     revalidateBatchPaths(id, updatedBatch.slug);
 
     if (previousSlug && previousSlug !== updatedBatch.slug) {
-      revalidatePath(`/batch/${previousSlug}`);
+      revalidatePath(`/batches/${previousSlug}`);
     }
 
     return NextResponse.json(

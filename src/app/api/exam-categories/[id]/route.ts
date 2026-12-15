@@ -4,6 +4,7 @@ import { ExamCategoryService } from "@/server/services/academic/exam-category-se
 import { updateExamCategorySchema } from "@/validations/academic/academic-validations";
 import { requireAdminOrManager } from "@/lib/authorize";
 import { handleApiError } from "@/helper/errors/handle-api-error";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 
 const examCategoryService = new ExamCategoryService();
 const uuidSchema = z.string().trim().uuid("Invalid category ID.");
@@ -69,6 +70,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       id,
       validatedData,
     );
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {
@@ -103,6 +105,7 @@ export async function DELETE(_req: NextRequest, { params }: RouteContext) {
     const id = uuidSchema.parse((await params).id);
     const deactivatedCategory =
       await examCategoryService.deactivateCategory(id);
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

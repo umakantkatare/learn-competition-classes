@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { revalidatePublicSeoRoutes } from "@/lib/seo-cache";
 import { BatchService } from "@/server/services/academic/batch-service";
 import { handleApiError } from "@/helper/errors/handle-api-error";
 
@@ -56,7 +57,7 @@ export async function GET(req: NextRequest) {
 
     revalidatePath("/admin/batches");
     revalidatePath("/manager/batches");
-    revalidatePath("/batches");
+    revalidatePublicSeoRoutes();
 
     return NextResponse.json(
       {

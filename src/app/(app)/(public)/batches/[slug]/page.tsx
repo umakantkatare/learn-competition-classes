@@ -1,131 +1,122 @@
-"use client";
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { BatchDetailsClient } from "@/components/batches/batch-details-client";
+import { Breadcrumbs } from "@/components/seo/breadcrumbs";
+import { JsonLd } from "@/components/seo/json-ld";
+import {
+  canonicalUrl,
+  createBreadcrumbStructuredData,
+  createPageMetadata,
+  SITE_URL,
+  SITE_NAME,
+} from "@/lib/seo";
+import { getPublishedBatchBySlug } from "@/server/services/seo/seo-service";
 
-import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, GraduationCap } from "lucide-react";
-import { useGetBatchBySlug } from "@/hooks/academic/use-batches";
-import BatchDetails from "@/components/batches/batch-details";
-import { Button } from "@/components/ui/button";
-import { useEnrollInFreeBatch } from "@/hooks/academic/use-enrollment";
-import { toast } from "sonner";
+export const revalidate = 300;
 
-function LoadingState() {
+type BatchPageProps = {
+  params: Promise<{ slug: string }>;
+};
+
+function getBatchDescription(batch: { title: string; description: string }) {
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-6 p-4 md:p-6">
-      <div className="h-9 w-40 animate-pulse rounded-lg bg-muted" />
-
-      <div className="grid gap-8 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-2">
-          <div className="aspect-video animate-pulse rounded-xl bg-muted" />
-          <div className="h-8 w-2/3 animate-pulse rounded bg-muted" />
-          <div className="h-24 animate-pulse rounded-xl bg-muted" />
-          <div className="h-40 animate-pulse rounded-xl bg-muted" />
-        </div>
-
-        <div className="h-96 animate-pulse rounded-xl bg-muted" />
-      </div>
-    </div>
+    batch.description.trim() ||
+    `${batch.title} at LCC Institute. Review course details, schedule, and enrollment options.`
   );
 }
 
-function ErrorState({
-  title,
-  description,
-  onBack,
-}: {
-  title: string;
-  description: string;
-  onBack: () => void;
-}) {
-  return (
-    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 p-6 text-center">
-      <div className="flex size-16 items-center justify-center rounded-full bg-muted">
-        <GraduationCap className="size-8 text-muted-foreground" />
-      </div>
+export async function generateMetadata({
+  params,
+}: BatchPageProps): Promise<Metadata> {
+  const { slug } = await params;
+  const batch = await getPublishedBatchBySlug(slug);
 
-      <div className="space-y-2">
-        <h2 className="text-xl font-semibold">{title}</h2>
+  if (!batch) notFound();
 
-        <p className="max-w-md text-sm text-muted-foreground">
-          {description}
-        </p>
-      </div>
-
-      <Button variant="outline" onClick={onBack}>
-        <ArrowLeft className="mr-2 size-4" />
-        Back to batches
-      </Button>
-    </div>
-  );
+  return createPageMetadata({
+    title: batch.title,
+    description: getBatchDescription(batch),
+    pathname: `/batches/${batch.slug}`,
+    image: batch.thumbnail || undefined,
+    imageAlt: `${batch.title} course`,
+  });
 }
 
-export default function BatchDetailsPage() {
-  const params = useParams<{ slug: string }>();
-  const router = useRouter();
+function createCourseStructuredData(batch: NonNullable<
+  Awaited<ReturnType<typeof getPublishedBatchBySlug>>
+>) {
+  const courseUrl = canonicalUrl(`/batches/${batch.slug}`);
+  const originalPrice = Number(batch.originalPrice);
+  const discountPrice = Number(batch.discountPrice);
+  const price = batch.isFree
+    ? 0
+    : discountPrice > 0
+      ? discountPrice
+      : originalPrice;
+  const instructors = [
+    ...new Map(
+      batch.subjects.flatMap((subject) =>
+        subject.teachers.map((teacher) => [
+          teacher.teacherId,
+          {
+            "@type": "Person",
+            name: teacher.user.name,
+          },
+        ]),
+      ),
+    ).values(),
+  ];
 
-  const slug = params?.slug ?? "";
-
-  const {
-    data: batch,
-    isLoading,
-    isError,
-  } = useGetBatchBySlug(slug);
-  const freeEnrollment = useEnrollInFreeBatch();
-
-  const handleBack = () => {
-    router.push("/batches");
+  return {
+    "@context": "https://schema.org",
+    "@type": "Course",
+    "@id": `${courseUrl}#course`,
+    name: batch.title,
+    description: getBatchDescription(batch),
+    url: courseUrl,
+    image: batch.thumbnail
+      ? new URL(batch.thumbnail, SITE_URL).toString()
+      : undefined,
+    provider: { "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
+    inLanguage:
+      batch.medium === "HINGLISH"
+        ? ["Hindi", "English"]
+        : batch.medium === "HINDI"
+          ? "Hindi"
+          : "English",
+    isAccessibleForFree: batch.isFree,
+    offers: {
+      "@type": "Offer",
+      url: courseUrl,
+      priceCurrency: "INR",
+      price,
+    },
+    ...(instructors.length > 0
+      ? { instructor: instructors.length === 1 ? instructors[0] : instructors }
+      : {}),
   };
+}
 
-  if (isLoading) {
-    return <LoadingState />;
-  }
+export default async function BatchDetailsPage({ params }: BatchPageProps) {
+  const { slug } = await params;
+  const batch = await getPublishedBatchBySlug(slug);
 
-  if (isError || !batch) {
-    return (
-      <ErrorState
-        title="Batch not found"
-        description="This batch may have been removed or is no longer available."
-        onBack={handleBack}
-      />
-    );
-  }
+  if (!batch) notFound();
 
-  if (!batch.isPublished) {
-    return (
-      <ErrorState
-        title="Batch unavailable"
-        description="This batch is currently not available for enrollment."
-        onBack={handleBack}
-      />
-    );
-  }
+  const breadcrumbs = [
+    { name: "Home", pathname: "/" },
+    { name: "Courses & Batches", pathname: "/batches" },
+    { name: batch.title, pathname: `/batches/${batch.slug}` },
+  ];
 
   return (
-    <div className="space-y-4">
+    <>
       <div className="mx-auto w-full max-w-7xl px-4 pt-4 md:px-6">
-        <Button
-          variant="ghost"
-          className="-ml-3"
-          onClick={handleBack}
-        >
-          <ArrowLeft className="mr-2 size-4" />
-          Back to batches
-        </Button>
+        <JsonLd data={createBreadcrumbStructuredData(breadcrumbs)} />
+        <JsonLd data={createCourseStructuredData(batch)} />
+        <Breadcrumbs items={breadcrumbs} />
       </div>
-
-      <BatchDetails
-        batch={batch}
-        onEnroll={async () => {
-          try {
-            await freeEnrollment.mutateAsync(batch.id);
-          } catch (error) {
-            toast.error(
-              error instanceof Error
-                ? error.message
-                : "Failed to enroll in batch.",
-            );
-          }
-        }}
-      />
-    </div>
+      <BatchDetailsClient batch={batch} />
+    </>
   );
 }

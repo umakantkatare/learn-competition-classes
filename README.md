@@ -1,6 +1,8 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LCC Institute
 
-## Getting Started
+LCC (Learn Competition Classes) Institute is a competitive examination preparation platform based in Bhind, Madhya Pradesh.
+
+## Development
 
 First, run the development server:
 
@@ -16,7 +18,13 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## SEO configuration
+
+The canonical production origin and shared metadata helpers are defined in `src/lib/seo.ts`. Update that origin and the absolute links in `public/llms.txt` if the official website changes. Next.js generates `/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`, and the default Open Graph image from the corresponding files in `src/app`.
+
+The sitemap contains public static pages, published batches, and active exam categories that have published batches. Authentication and protected route groups use `noindex`; robots rules are not used as access control. Public batch metadata and course structured data are generated from published database records.
+
+`public/llms.txt` documents verified public pages and organization contact details. Keep its URLs and facts aligned with the visible site content.
 
 ## Live class passcode encryption
 
