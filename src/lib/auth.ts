@@ -6,6 +6,7 @@ import { admin, emailOTP } from "better-auth/plugins";
 import { eq } from "drizzle-orm";
 
 import * as schema from "@/db/schema/auth-schema";
+import { studentProfiles } from "@/db/schema/academic-schema";
 
 import { sendVerificationEmail } from "@/helper/sendVerificationEmail";
 import { sendPasswordResetEmail } from "@/helper/sendPasswordResetEmail";
@@ -19,8 +20,7 @@ import {
   studentRole,
 } from "./permissions";
 
-const isPerformanceTesting =
-  process.env.PERFORMANCE_TESTING === "true";
+const isPerformanceTesting = process.env.PERFORMANCE_TESTING === "true";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -79,6 +79,23 @@ export const auth = betterAuth({
     schema,
   }),
 
+  databaseHooks: {
+    user: {
+      create: {
+        after: async (user) => {
+          if (user.role !== DEFAULT_USER_ROLE) return;
+
+          await db
+            .insert(studentProfiles)
+            .values({
+              userId: user.id,
+            })
+            .onConflictDoNothing();
+        },
+      },
+    },
+  },
+
   session: {
     expiresIn: AUTH_CONFIG.session.expiresIn,
     updateAge: AUTH_CONFIG.session.updateAge,
@@ -107,21 +124,21 @@ export const auth = betterAuth({
   // },
 
   rateLimit: {
-  enabled: !isPerformanceTesting,
-  storage: "database",
+    enabled: !isPerformanceTesting,
+    storage: "database",
 
-  customRules: {
-    "/email-otp/send-verification-otp": {
-      window: AUTH_CONFIG.otp.rateLimitWindow,
-      max: AUTH_CONFIG.otp.maxSendAttempts,
-    },
+    customRules: {
+      "/email-otp/send-verification-otp": {
+        window: AUTH_CONFIG.otp.rateLimitWindow,
+        max: AUTH_CONFIG.otp.maxSendAttempts,
+      },
 
-    "/email-otp/verify-email": {
-      window: AUTH_CONFIG.otp.rateLimitWindow,
-      max: AUTH_CONFIG.otp.maxVerifyAttempts,
+      "/email-otp/verify-email": {
+        window: AUTH_CONFIG.otp.rateLimitWindow,
+        max: AUTH_CONFIG.otp.maxVerifyAttempts,
+      },
     },
   },
-},
 
   emailAndPassword: {
     enabled: true,
