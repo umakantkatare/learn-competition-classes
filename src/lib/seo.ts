@@ -111,6 +111,7 @@ export const organizationStructuredData: Record<string, unknown> = {
   alternateName: "Learn Competition Classes",
   url: SITE_URL,
   logo: `${SITE_URL}/images/LCC-logo.png`,
+  image: `${SITE_URL}/images/LCC-logo.png`,
   email: "support@lccinstitute.com",
   telephone: "+91 9009401613",
   address: {
@@ -118,6 +119,7 @@ export const organizationStructuredData: Record<string, unknown> = {
     streetAddress: "Parshuram Nagar",
     addressLocality: "Bhind",
     addressRegion: "Madhya Pradesh",
+    postalCode: "477001",
     addressCountry: "IN",
   },
   contactPoint: {

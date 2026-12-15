@@ -1,10 +1,12 @@
+
 # LCC Institute
 
 > LCC Institute (Learn Competition Classes) is an educational institute in Bhind, Madhya Pradesh, India, focused on competitive examination preparation.
 
-## Official website
+## Official Website
 
-- https://www.lccinstitute.com/
+- [LCC Institute Homepage](https://www.lccinstitute.com/)
+- [Sitemap](https://www.lccinstitute.com/sitemap.xml)
 
 ## Organization
 
@@ -12,23 +14,32 @@
 - Location: Parshuram Nagar, Bhind, Madhya Pradesh, India
 - Phone: +91 9009401613
 - Email: support@lccinstitute.com
-- Working hours: Monday to Saturday, 9:00 AM–6:00 PM
+- Working Hours: Monday to Saturday, 9:00 AM–6:00 PM
 
-## Public pages
+## Public Pages
 
-- Homepage: https://www.lccinstitute.com/
-- About LCC Institute: https://www.lccinstitute.com/about
-- Contact: https://www.lccinstitute.com/contact
-- Courses and published batches: https://www.lccinstitute.com/batches
-- Exam-category batches: https://www.lccinstitute.com/batches/category/{slug}
-- Individual published batch: https://www.lccinstitute.com/batches/{slug}
+- [Homepage](https://www.lccinstitute.com/)
+- [About LCC Institute](https://www.lccinstitute.com/about)
+- [Contact](https://www.lccinstitute.com/contact)
+- [Courses and Published Batches](https://www.lccinstitute.com/batches/)
 
-## Public information
+## Public Information
 
-- The homepage describes bilingual classes in Hindi and English, structured study plans, regular tests, and personal guidance.
-- Course pages show details for batches currently published by the institute.
-- Category and batch URLs are available only for active public content.
+LCC Institute provides bilingual Hindi-English preparation classes for competitive examinations.
 
-## Sitemap
+The institute focuses on:
+- Structured study plans
+- Regular tests
+- Personal guidance
+- Competitive examination preparation
 
-- https://www.lccinstitute.com/sitemap.xml
+Course pages provide details about batches currently published by the institute.
+
+Category and individual batch pages are available for active public content only.
+
+## Content Guidelines
+
+- Only publicly accessible pages should be indexed or referenced.
+- Batch information should reflect currently published content.
+- Do not assume unpublished courses or batches are available.
+- Refer to the official website for current information.
